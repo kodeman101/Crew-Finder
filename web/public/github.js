@@ -41,8 +41,8 @@ class GhError extends Error {
 const pausedUntil = new Map();
 
 async function gh(token, method, path, body, etag) {
-  const wait = (pausedUntil.get(token) || 0) - Date.now();
-  if (wait > 0) throw new GhError('rate', `GitHub asked Crew Finder to slow down. Trying again in ${Math.ceil(wait / 1000)} s.`);
+  const until = pausedUntil.get(token) || 0;
+  if (until > Date.now()) throw Object.assign(new GhError('rate', `GitHub asked Crew Finder to slow down. Trying again in ${Math.ceil((until - Date.now()) / 1000)} s.`), { until });
   const headers = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', authorization: `Bearer ${token}` };
   if (body) headers['content-type'] = 'application/json';
   if (etag) headers['if-none-match'] = etag;
@@ -55,9 +55,10 @@ async function gh(token, method, path, body, etag) {
   const msg = String(data?.message || '');
   const retry = Number(r.headers.get('retry-after')), reset = Number(r.headers.get('x-ratelimit-reset'));
   if (r.status === 429 || (r.status === 403 && (/rate limit|abuse|secondary/i.test(msg) || r.headers.get('x-ratelimit-remaining') === '0'))) {
-    const until = retry > 0 ? Date.now() + retry * 1000 : reset > 0 ? reset * 1000 : Date.now() + 60000;
-    pausedUntil.set(token, Math.min(until, Date.now() + 15 * 60000));
-    throw new GhError('rate', 'GitHub asked Crew Finder to slow down. It will try again in a minute.');
+    // Wait as long as GitHub says (retry-after, or when the hourly allowance resets), at most 15 minutes.
+    const until = Math.min(retry > 0 ? Date.now() + retry * 1000 : reset > 0 ? reset * 1000 : Date.now() + 60000, Date.now() + 15 * 60000);
+    pausedUntil.set(token, until);
+    throw Object.assign(new GhError('rate', 'GitHub asked Crew Finder to slow down. It will try again shortly.'), { until });
   }
   if (r.status === 401) throw new GhError('auth', 'The crew’s GitHub key has stopped working (it may have expired or been deleted). Whoever started the crew needs to start a new one.');
   if (r.status === 404) throw new GhError('gone', 'This crew has ended or the invite link is wrong.');
@@ -207,16 +208,22 @@ export default function githubBackend({ ls, uid }) {
     clearTimeout(c.timer); c.timer = null;
     const now = Date.now(), since = now - (c.wrote?.t || 0);
     const moved = c.wrote?.lat == null || myPos.lat == null ? Infinity : dist(c.wrote, myPos);
-    const due = Math.max(0, (c.retryAt || 0) - now, c.urgent ? 2000 - since
+    // After a dropped connection an urgent change (like "stop sharing") tries again straight away;
+    // after GitHub says "slow down", everything waits as long as GitHub asked.
+    const backoff = c.retryAt && (c.retryWhy === 'rate' || !c.urgent) ? c.retryAt - now : 0;
+    const due = Math.max(0, backoff, c.urgent ? 2000 - since
       : Math.max(writeGap(c) - since, moved < STILL_M ? STILL_GAP - since : 0));
     if (due > 0) { c.timer = setTimeout(() => { c.timer = null; pump(c); }, due); return; }
     const urgent = c.urgent, waiters = c.waiters || [];
-    c.dirty = c.urgent = false; c.waiters = []; c.retryAt = 0;
+    c.dirty = c.urgent = false; c.waiters = []; c.retryAt = 0; c.retryWhy = null;
     c.busy = writeMe(c).then(
       () => waiters.forEach((w) => w.res()),
       (e) => {
         // Offline or busy: keep it and try again (this matters most for "stop sharing").
-        if (e.code === 'network' || e.code === 'rate') { c.dirty = true; c.urgent ||= urgent; c.retryAt = Date.now() + (e.code === 'rate' ? 60000 : 20000); }
+        if (e.code === 'network' || e.code === 'rate') {
+          c.dirty = true; c.urgent ||= urgent; c.retryWhy = e.code;
+          c.retryAt = e.code === 'rate' ? e.until || Date.now() + 60000 : Date.now() + 20000;
+        }
         waiters.forEach((w) => w.rej(e));
       },
     ).finally(() => { c.busy = null; pump(c); });
@@ -312,7 +319,7 @@ export default function githubBackend({ ls, uid }) {
       return { ok: true };
     },
 
-    flush() { crews.forEach((c) => { if (c.dirty) { c.retryAt = 0; pump(c); } }); },
+    flush() { crews.forEach((c) => { if (c.dirty) { if (c.retryWhy !== 'rate') c.retryAt = 0; pump(c); } }); },
 
     async meet({ code, meetup }) {
       const c = find(code);
