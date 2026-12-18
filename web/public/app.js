@@ -2,6 +2,8 @@
 // encrypted in a secret gist (see github.js). The same page also runs as a demo with sample friends (demo.js).
 // Browsers only share GPS while the page is open, so this is the "no install" version.
 
+import { fit, shrink, warpedLayer, MAX_SPOTS } from './festmap.js';
+
 const DEMO = document.documentElement.dataset.mode === 'demo';
 
 /* ---------------- storage (can be missing, e.g. in private browsing) ---------------- */
@@ -85,7 +87,11 @@ function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = fals
 async function busy(btn, fn) { if (btn) btn.disabled = true; try { return await fn(); } finally { if (btn) btn.disabled = false; } }
 
 /* ---------------- state ---------------- */
-const S = { uid: ME.id, profile: null, view: null, myPos: null, heading: null, watch: null, timers: [], gen: 0, map: null, layers: null, fitted: false, wake: null, pickMeet: false, geoDenied: false };
+const S = { uid: ME.id, profile: null, view: null, myPos: null, heading: null, watch: null, timers: [], gen: 0, map: null, maps: [], mapKey: null, proj: null, layers: null, fitted: false, wake: null, pickMeet: false, geoDenied: false };
+const PICS = new Map(); // crew id/picture id -> { url } | { loading } | { err, t }: festival map pictures this page has opened
+const festView = () => ls.get('crew:mapview') !== 'street';
+const osm = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' });
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const sharing = () => ls.get('crew:sharing') === '1';
 const where = (m) => (m.position?.sharing && m.position.lat != null && m.position.lng != null ? { lat: m.position.lat, lng: m.position.lng } : null);
 if (B.banner) { $('#banner').textContent = B.banner; $('#banner').hidden = false; }
@@ -159,10 +165,16 @@ function header(title, back, act) {
 function teardown() {
   S.gen++;
   S.timers.forEach(clearTimeout); S.timers = [];
-  if (S.map) { const old = S.map; try { old.stop(); old.off(); } catch {} setTimeout(() => { try { old.remove(); } catch {} }, 400); S.map = null; S.layers = null; }
+  if (S.map) S.maps.push(S.map);
+  dropMaps();
+  S.map = null; S.layers = null; S.mapKey = null; S.proj = null;
   window.removeEventListener('deviceorientationabsolute', onOrient); window.removeEventListener('deviceorientation', onOrient);
   S.fitted = false; S.pickMeet = false;
   $('#sheet').hidden = true;
+}
+// Maps are removed once they've finished any animation, or Leaflet can trip over itself.
+function dropMaps() {
+  S.maps.splice(0).forEach((m) => { try { m.stop(); m.off(); } catch {} setTimeout(() => { try { m.remove(); } catch {} }, 400); });
 }
 let onPos = () => {};
 let refresh = () => {};
@@ -202,6 +214,7 @@ async function route() {
   }
   let m;
   if ((m = h.match(/^crew\/([A-Za-z0-9-]{6,40})$/))) return crewView(app, m[1]);
+  if ((m = h.match(/^crew\/([A-Za-z0-9-]{6,40})\/map$/))) return mapSetupView(app, m[1]);
   if ((m = h.match(/^find\/([A-Za-z0-9-]{6,40})\/([0-9a-f-]{36}|meetup)$/))) return findView(app, m[1], m[2]);
   homeView(app);
 }
@@ -354,6 +367,12 @@ async function crewView(app, id) {
       return distM(myLL, pa) - distM(myLL, pb);
     });
     const mt = state.meetup, setter = mt && state.members.find((x) => x.id === mt.set_by);
+    const fm = state.map, pic = fm && festPic(fm), fmBy = fm && state.members.find((x) => x.id === fm.set_by);
+    const fmCard = fm
+      ? `<div class="card"><h2>Festival map</h2><p class="mu">${pic.err ? esc(pic.err) : !pic.url ? 'Getting the festival map…' : !fit(fm.pts) ? 'This map’s spots don’t line up. Line it up again.'
+          : `Added by ${fmBy?.id === S.uid ? 'you' : esc(fmBy?.name || 'someone')}${fm.updated_at ? ` ${ago(fm.updated_at)}` : ''}, lined up with ${fm.pts.length} spots. Switch between it and the street map on the map.`}</p>
+        <div class="wrap" style="margin-top:10px"><button class="btn gh sm" id="fmfix">Line it up again</button><button class="btn danger sm" id="fmrm">Remove</button></div></div>`
+      : `<div class="card"><h2>Festival map</h2><p class="mu">Add the festival’s own site map and line it up once. Then the whole crew sees each other on it.</p><button class="btn sm" id="fmadd" style="margin-top:10px">Add festival map</button></div>`;
 
     // Keep the map element alive between redraws.
     const mapEl = $('#mapbox');
@@ -369,6 +388,7 @@ async function crewView(app, id) {
       ${mt ? `<div class="card hot"><h2>Meet: ${esc(mt.label)}</h2><p style="margin:0 0 4px">${mt.meet_at ? `${hhmm(mt.meet_at)}, ${until(mt.meet_at)}` : 'No set time'}${myLL ? ` · ${fmtDist(distM(myLL, mt))} ${point(bearing(myLL, mt))} of you` : ''}</p>${mt.note ? `<p class="mu">“${esc(mt.note)}”</p>` : ''}<p class="mu">Set by ${setter?.id === S.uid ? 'you' : esc(setter?.name || 'someone')} ${ago(mt.updated_at)}</p>
         <div class="wrap" style="margin-top:12px"><button class="btn sm" data-find="meetup">Find it</button><button class="btn ink sm" id="showmt">Show on map</button><button class="btn gh sm" id="omw">I’m on my way</button><button class="btn gh sm" id="clr">Clear</button></div></div>`
         : `<div class="card"><h2>Meet-up point</h2><p class="mu">Pick a spot everyone heads to if you get split up.</p><div class="wrap" style="margin-top:10px"><button class="btn sm" id="pick">Pick on the map</button>${myLL ? '<button class="btn gh sm" id="here">Meet where I am</button>' : ''}</div></div>`}
+      ${fmCard}
       <div class="card"><h2>Your crew</h2>${others.length ? '' : '<p class="mu">Nobody else has joined yet. Send them the invite.</p>'}
         ${sorted.map((m) => {
           const p = where(m), pos = m.position, old = ageMin(pos?.recorded_at) > STALE_MIN;
@@ -380,7 +400,7 @@ async function crewView(app, id) {
     if (html === lastHtml && mapEl && app.contains(mapEl)) { drawMap(myLL, others, mt); return noteMap(); }
     lastHtml = html;
     app.innerHTML = html;
-    if (mapEl) $('#mapslot').replaceWith(mapEl); else $('#mapslot').outerHTML = `<div class="mapbox" id="mapbox"><div id="map"></div><div class="mapbtns"><button class="btn ink sm" id="fit">Everyone</button><button class="btn ink sm" id="mebtn">Me</button></div><div class="mapnote" id="mapnote" hidden></div></div>`;
+    if (mapEl) $('#mapslot').replaceWith(mapEl); else $('#mapslot').outerHTML = `<div class="mapbox" id="mapbox"><div id="map"></div><button class="btn ink sm maptog" id="fmtog" hidden>Street map</button><div class="mapbtns"><button class="btn ink sm" id="fit">Everyone</button><button class="btn ink sm" id="mebtn">Me</button></div><div class="mapnote" id="mapnote" hidden></div></div>`;
     if (focused && $('#' + focused)) { const f = $('#' + focused); f.focus(); if (f.type === 'text' && f.value && !f.readOnly) f.setSelectionRange(f.value.length, f.value.length); }
     drawMap(myLL, others, mt);
     noteMap();
@@ -394,12 +414,18 @@ async function crewView(app, id) {
     $('#note').oninput = (e) => (statusDraft = e.target.value);
     $('#savenote').onclick = () => setStatus({ status: curSt, note: $('#note').value.trim() || null }, () => toast('Note saved.'));
     app.querySelectorAll('[data-find]').forEach((b) => (b.onclick = () => go(`#find/${id}/${b.dataset.find}`)));
-    app.querySelectorAll('[data-focus]').forEach((b) => (b.onclick = () => { const m = state.members.find((x) => x.id === b.dataset.focus); const p = m && where(m); if (p && S.map) { S.map.setView([p.lat, p.lng], 18); $('#mapbox').scrollIntoView({ behavior: 'smooth' }); } }));
+    app.querySelectorAll('[data-focus]').forEach((b) => (b.onclick = () => { const m = state.members.find((x) => x.id === b.dataset.focus); const p = m && where(m); if (p && S.map) { S.map.setView(S.proj.to(p), S.proj.near); $('#mapbox').scrollIntoView({ behavior: 'smooth' }); } }));
     $('#fit').onclick = () => fitAll(true);
-    $('#mebtn').onclick = () => { const ll = S.myPos || myLL; if (ll && S.map) S.map.setView([ll.lat, ll.lng], 18); else toast('Turn on sharing to see yourself.'); };
+    $('#mebtn').onclick = () => { const ll = S.myPos || myLL; if (ll && S.map) S.map.setView(S.proj.to(ll), S.proj.near); else toast('Turn on sharing to see yourself.'); };
+    $('#fmtog').onclick = () => { ls.set('crew:mapview', festView() ? 'street' : 'festival'); drawMap(myLL, others, mt); };
     $('#pick') && ($('#pick').onclick = () => { S.pickMeet = true; $('#mapbox').scrollIntoView({ behavior: 'smooth' }); noteMap(); });
     $('#here') && ($('#here').onclick = () => meetSheet(myLL));
-    $('#showmt') && ($('#showmt').onclick = () => { S.map?.setView([mt.lat, mt.lng], 18); $('#mapbox').scrollIntoView({ behavior: 'smooth' }); });
+    $('#showmt') && ($('#showmt').onclick = () => { S.map?.setView(S.proj.to(mt), S.proj.near); $('#mapbox').scrollIntoView({ behavior: 'smooth' }); });
+    $('#fmadd') && ($('#fmadd').onclick = () => go(`#crew/${id}/map`));
+    $('#fmfix') && ($('#fmfix').onclick = () => go(`#crew/${id}/map`));
+    $('#fmrm') && ($('#fmrm').onclick = () => confirmSheet('Remove the festival map?', 'It goes for everyone in the crew, and the map goes back to the street map. You can add it again later.', 'Remove', async () => {
+      try { await B.removeMap({ code: id }); load(); } catch (er) { toast(friendly(er)); }
+    }));
     $('#omw') && ($('#omw').onclick = () => setStatus({ status: 'meet' }));
     $('#clr') && ($('#clr').onclick = async () => { try { await B.meet({ code: id, meetup: null }); load(); } catch (er) { toast(friendly(er)); } });
     $('#leave').onclick = () => confirmSheet(`Leave ${state.crew.name}?`, state.mine
@@ -418,25 +444,67 @@ async function crewView(app, id) {
     $('#mapnote').textContent = S.pickMeet ? 'Tap the map where you want to meet.' : `Weak signal · last update ${ago(new Date(synced).toISOString())}`;
   }
 
+  // The festival map picture for this crew: opened once, then kept for this page.
+  function festPic(fm) {
+    const k = `${id}/${fm.id}`;
+    let p = PICS.get(k);
+    if (!p || (p.err && Date.now() - p.t > 30000)) {
+      PICS.set(k, (p = { loading: true }));
+      B.mapImage({ code: id, map: fm }).then((r) => PICS.set(k, { url: r.url }), (e) => PICS.set(k, { err: friendly(e), t: Date.now() }))
+        .finally(() => { if (gen === S.gen && state) draw(); });
+    }
+    return p;
+  }
+
+  // Two kinds of map: the street map, or the festival's own picture with everyone placed on it.
+  // S.proj turns real-world spots into map spots and back, so the rest doesn't care which it is.
   function drawMap(myLL, others, mt) {
     if (!window.L) return;
+    const fm = state.map, pic = fm && festPic(fm), F = pic?.url ? fit(fm.pts) : null;
+    const usePic = !!(F && !F.flipped && festView());
+    const key = usePic ? `${fm.id}:${JSON.stringify(fm.pts)}` : 'street';
+    const tog = $('#fmtog');
+    if (tog) { tog.hidden = !(F && !F.flipped); tog.textContent = usePic ? 'Street map' : 'Festival map'; }
+    if (S.map && S.mapKey !== key) {
+      const el = $('#map'), fresh = el.cloneNode(false);
+      el.replaceWith(fresh);
+      S.maps.push(S.map); dropMaps();
+      S.map = null; S.fitted = false;
+    }
     if (!S.map) {
-      const start = myLL ? [myLL.lat, myLL.lng] : B.home || [-31.95, 115.86];
-      S.map = L.map('map', { zoomControl: false, attributionControl: true }).setView(start, myLL || B.home ? 17 : 12);
-      (B.mapLayer ? B.mapLayer(L) : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' })).addTo(S.map);
+      if (usePic) {
+        const b = L.latLngBounds([[-fm.h, 0], [0, fm.w]]);
+        S.map = L.map('map', { crs: L.CRS.Simple, zoomControl: false, attributionControl: false, zoomSnap: 0.25, minZoom: -8, maxZoom: 3 });
+        L.imageOverlay(pic.url, b, { alt: 'Festival map' }).addTo(S.map);
+        S.map.fitBounds(b);
+        S.map.setMinZoom(S.map.getZoom() - 1);
+        S.proj = {
+          to: (p) => { const q = F.toPic(p.lat, p.lng); return L.latLng(-q.y, q.x); },
+          from: (ll) => F.toGeo(ll.lng, -ll.lat),
+          near: clamp(Math.log2(2 / F.scale), S.map.getZoom(), 3), // about as close as the street map's 18
+          box: b.pad(0.25), all: b,
+        };
+      } else {
+        const start = myLL ? [myLL.lat, myLL.lng] : B.home || [-31.95, 115.86];
+        S.map = L.map('map', { zoomControl: false, attributionControl: true }).setView(start, myLL || B.home ? 17 : 12);
+        (B.mapLayer ? B.mapLayer(L) : osm()).addTo(S.map);
+        S.proj = { to: (p) => L.latLng(p.lat, p.lng), from: (ll) => ({ lat: ll.lat, lng: ll.lng }), near: 18 };
+      }
+      S.mapKey = key;
       S.layers = L.layerGroup().addTo(S.map);
-      const pick = (e) => { if (S.pickMeet || e.type === 'contextmenu') { S.pickMeet = false; noteMap(); meetSheet({ lat: e.latlng.lat, lng: e.latlng.lng }); } };
+      const pick = (e) => { if (S.pickMeet || e.type === 'contextmenu') { S.pickMeet = false; noteMap(); meetSheet(S.proj.from(e.latlng)); } };
       S.map.on('click', pick); S.map.on('contextmenu', pick);
     }
+    const P = S.proj.to;
     S.layers.clearLayers();
-    if (mt) L.marker([mt.lat, mt.lng], { icon: L.divIcon({ className: '', html: `<div class="pin"><svg width="26" height="36"><path d="M13 35C13 35 1 21 1 13a12 12 0 0 1 24 0c0 8-12 22-12 22Z" fill="#FF4F2E" stroke="#fff" stroke-width="2"/><circle cx="13" cy="13" r="4" fill="#fff"/></svg><span>Meet</span></div>`, iconSize: [0, 0] }) }).addTo(S.layers);
+    if (mt) L.marker(P(mt), { icon: L.divIcon({ className: '', html: `<div class="pin"><svg width="26" height="36"><path d="M13 35C13 35 1 21 1 13a12 12 0 0 1 24 0c0 8-12 22-12 22Z" fill="#FF4F2E" stroke="#fff" stroke-width="2"/><circle cx="13" cy="13" r="4" fill="#fff"/></svg><span>Meet</span></div>`, iconSize: [0, 0] }) }).addTo(S.layers);
     for (const m of others) {
       const p = where(m); if (!p) continue;
       const old = ageMin(m.position.recorded_at) > STALE_MIN, help = m.position.status === 'help';
-      L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html: `<div class="pin" style="opacity:${old ? 0.55 : 1}">${av(m.name, m.color, 34, help ? '#E5243F' : null)}<span>${esc(m.name.split(' ')[0])}</span></div>`, iconSize: [0, 0] }) })
+      L.marker(P(p), { icon: L.divIcon({ className: '', html: `<div class="pin" data-who="${esc(m.id)}" style="opacity:${old ? 0.55 : 1}">${av(m.name, m.color, 34, help ? '#E5243F' : null)}<span>${esc(m.name.split(' ')[0])}</span></div>`, iconSize: [0, 0] }) })
         .bindPopup(`<b>${esc(m.name)}</b><br>${esc(st(m.position.status)[0])} · ${ago(m.position.recorded_at)}`).addTo(S.layers);
     }
-    if (myLL) L.marker([myLL.lat, myLL.lng], { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [0, 0] }), interactive: false }).addTo(S.layers);
+    if (myLL) L.marker(P(myLL), { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [0, 0] }), interactive: false }).addTo(S.layers);
     S.map.invalidateSize();
     if (!S.fitted) fitAll(false);
   }
@@ -446,10 +514,16 @@ async function crewView(app, id) {
     const pts = state.members.map(where).filter(Boolean);
     if (S.myPos) pts.push(S.myPos);
     if (state.meetup) pts.push(state.meetup);
-    if (!pts.length) { if (user) toast('Nobody is sharing a location yet.'); return; }
+    let lls = pts.map(S.proj.to);
+    if (S.proj.box) {
+      // On the festival map, frame whoever is at the festival; if nobody is, show the whole picture.
+      lls = lls.filter((x) => S.proj.box.contains(x));
+      if (!lls.length) { S.fitted = true; S.map.fitBounds(S.proj.all); if (user && pts.length) toast('Nobody in the crew is on the festival map right now.'); return; }
+    }
+    if (!lls.length) { if (user) toast('Nobody is sharing a location yet.'); return; }
     S.fitted = true;
-    if (pts.length === 1) S.map.setView([pts[0].lat, pts[0].lng], 17);
-    else S.map.fitBounds(pts.map((p) => [p.lat, p.lng]), { padding: [50, 50], maxZoom: 18 });
+    if (lls.length === 1) S.map.setView(lls[0], S.proj.near - 1);
+    else S.map.fitBounds(lls, { padding: [50, 50], maxZoom: S.proj.near });
   }
 
   const WHEN = [['No time', null], ['In 15 min', 15], ['In 30 min', 30], ['In 1 hour', 60], ['After this set', 75]];
@@ -479,6 +553,213 @@ async function crewView(app, id) {
   poll(load, () => state);
   S.timers.push(setInterval(() => state && !document.activeElement?.matches('input') && draw(), 20000));
   await load();
+}
+
+/* ---------------- festival map: add a picture and line it up ---------------- */
+// Opens the phone's photo picker. Resolves with the file, or null if they back out.
+function pickFile() {
+  return new Promise((res) => {
+    const f = document.createElement('input');
+    f.type = 'file'; f.accept = 'image/*';
+    f.style.cssText = 'position:fixed;left:-200px;top:0;width:1px;height:1px;opacity:0'; // some iPhones won't open a hidden one
+    document.body.append(f);
+    const done = (v) => { f.remove(); res(v); };
+    f.onchange = () => done(f.files?.[0] || null);
+    f.addEventListener('cancel', () => done(null));
+    f.click();
+  });
+}
+
+async function mapSetupView(app, id) {
+  header('Festival map', () => go(`#crew/${id}`));
+  const gen = S.gen;
+  app.innerHTML = '<p class="mu">Loading…</p>';
+  let state;
+  try { state = await B.crew({ code: id }); }
+  catch (e) {
+    if (gen !== S.gen) return;
+    app.innerHTML = `<div class="card"><p class="mu">${esc(friendly(e))}</p><button class="btn gh full" id="home">Back</button></div>`;
+    $('#home').onclick = () => go(`#crew/${id}`);
+    return;
+  }
+  if (gen !== S.gen) return;
+  // img: the picture ({ url, w, h }, plus bytes when it's new). spots: matched places. cur: a spot that's half done.
+  let img = null, spots = [], cur = {}, changed = false, opacity = 0.5;
+  if (state.map) {
+    try { const r = await B.mapImage({ code: id, map: state.map }); img = { url: r.url, w: state.map.w, h: state.map.h }; spots = state.map.pts.map((p) => ({ ...p })); }
+    catch (e) { toast(friendly(e)); }
+    if (gen !== S.gen) return;
+  }
+  img ? lineUp() : choose();
+
+  function choose() {
+    dropMaps();
+    app.innerHTML = `<div class="card"><h2>Add the festival map</h2>
+      <p class="mu">Use the festival’s own site map: a screenshot from their website or app, or a photo of the printed map taken straight on.</p>
+      <ol class="steps"><li>Choose the picture.</li><li>Match a few places on it with the real map, like the main stage and the entrance.</li><li>Save. Everyone in the crew then sees each other on it.</li></ol>
+      <button class="btn full" id="pickpic">Choose picture</button>${B.sampleMap ? '<button class="btn gh full" id="sample">Use the sample festival map</button>' : ''}
+      <p class="err" id="fe"></p></div>`;
+    $('#pickpic').onclick = () => choosePicture($('#pickpic'));
+    $('#sample') && ($('#sample').onclick = () => { const smp = B.sampleMap(); img = { ...smp, fresh: true }; spots = smp.pts; cur = {}; changed = true; lineUp(); });
+  }
+
+  async function choosePicture(btn) {
+    const file = await pickFile();
+    if (!file || gen !== S.gen) return;
+    const was = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Getting it ready…';
+    try { const p = await shrink(file); if (gen !== S.gen) return; img = { ...p, fresh: true }; spots = []; cur = {}; changed = true; lineUp(); }
+    catch (e) { btn.disabled = false; btn.textContent = was; if ($('#fe')) $('#fe').textContent = friendly(e); else toast(friendly(e)); }
+  }
+
+  function lineUp() {
+    dropMaps();
+    scrollTo(0, 0);
+    app.innerHTML = `<p class="fm-step" id="step" role="status"></p>
+      <div class="fm-pane" id="pp"><div class="fm-map" id="fpic"></div><span class="fm-lbl">Festival map</span></div>
+      <div class="fm-pane" id="rp"><div class="fm-map" id="freal"></div><span class="fm-lbl">Real map</span><div class="mapbtns" style="top:8px;bottom:auto"><button class="btn ink sm" id="ihere">I’m standing here</button></div></div>
+      ${DEMO ? '' : '<form class="row" id="ff" style="margin-bottom:14px"><input id="fq" placeholder="Find the town or venue on the real map" autocomplete="off" enterkeyhint="search" aria-label="Find a place on the real map"><button class="btn ink sm">Find</button></form>'}
+      <div class="card"><p id="fitmsg" class="mu"></p><p class="warn" id="fitwarn" hidden></p>
+        <div id="opbox"><label for="op">Festival map over the real map</label><input type="range" id="op" min="0" max="100" value="${Math.round(opacity * 100)}"></div>
+        <div class="wrap" style="margin-top:12px"><button class="btn gh sm" id="undo">Undo last spot</button><button class="btn gh sm" id="chg">Change picture</button></div>
+        <button class="btn full" id="fsave">Save for the crew</button><p class="err" id="fe"></p></div>`;
+    const pb = L.latLngBounds([[-img.h, 0], [0, img.w]]);
+    const pm = L.map('fpic', { crs: L.CRS.Simple, zoomControl: false, attributionControl: false, zoomSnap: 0.25, minZoom: -8, maxZoom: 3 });
+    L.imageOverlay(img.url, pb, { alt: 'Festival map' }).addTo(pm);
+    pm.fitBounds(pb);
+    pm.setMinZoom(pm.getZoom() - 1);
+    const rm = L.map('freal', { zoomControl: false });
+    (B.mapLayer ? B.mapLayer(L) : osm()).addTo(rm);
+    S.maps.push(pm, rm);
+    const pl = L.layerGroup().addTo(pm), rl = L.layerGroup().addTo(rm);
+    let warp = null, F = null;
+
+    // Start the real map somewhere useful: the picture if it's lined up, else you, your crew or the demo site.
+    const F0 = fit(spots), seen = [...state.members.map(where).filter(Boolean), state.meetup].filter(Boolean);
+    if (F0 && !F0.flipped) rm.fitBounds([[0, 0], [img.w, 0], [0, img.h], [img.w, img.h]].map(([x, y]) => { const g = F0.toGeo(x, y); return [g.lat, g.lng]; }), { maxZoom: 18 });
+    else if (S.myPos) rm.setView([S.myPos.lat, S.myPos.lng], 17);
+    else if (seen.length) rm.fitBounds(seen.map((p) => [p.lat, p.lng]), { padding: [40, 40], maxZoom: 17 });
+    else if (B.home) rm.setView(B.home, 16);
+    else rm.setView([-31.95, 115.86], 5);
+
+    pm.on('click', (e) => {
+      const x = e.latlng.lng, y = -e.latlng.lat;
+      if (x < 0 || y < 0 || x > img.w || y > img.h) return toast('Tap on the picture.');
+      cur.x = x; cur.y = y; step();
+    });
+    rm.on('click', (e) => { cur.lat = e.latlng.lat; cur.lng = e.latlng.lng; step(); });
+
+    $('#ihere').onclick = () => {
+      if (!GEO) return toast('This browser can’t share location.');
+      const btn = $('#ihere');
+      btn.disabled = true;
+      GEO.getCurrentPosition((p) => {
+        btn.disabled = false;
+        if (gen !== S.gen) return;
+        const acc = p.coords.accuracy;
+        S.myPos = { lat: p.coords.latitude, lng: p.coords.longitude, acc };
+        cur.lat = S.myPos.lat; cur.lng = S.myPos.lng;
+        rm.setView([cur.lat, cur.lng], Math.max(rm.getZoom(), 17));
+        if (acc > 30) toast(`GPS is only accurate to about ${Math.round(acc)} m right now. Drag the spot if it’s off.`);
+        step();
+      }, (e) => {
+        btn.disabled = false;
+        toast(e.code === 1 ? 'Location is blocked for this site. Allow it in your browser settings.' : 'Couldn’t get your GPS position. Try again out in the open.');
+      }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 });
+    };
+
+    // Finding the festival on the real map, with OpenStreetMap's place search.
+    $('#ff') && ($('#ff').onsubmit = (e) => {
+      e.preventDefault();
+      const q = $('#fq').value.trim();
+      if (!q) return;
+      busy($('#ff button'), async () => {
+        try {
+          const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(q)}`);
+          const [hit] = r.ok ? await r.json() : [];
+          if (!hit) return toast('Couldn’t find that. Try the nearest town.');
+          const bb = (hit.boundingbox || []).map(Number);
+          if (bb.length === 4 && bb.every(Number.isFinite)) rm.fitBounds([[bb[0], bb[2]], [bb[1], bb[3]]], { maxZoom: 17 });
+          else rm.setView([+hit.lat, +hit.lon], 15);
+          $('#fq').blur();
+        } catch { toast('Couldn’t search right now. Move the real map by hand instead.'); }
+      });
+    });
+
+    $('#op').oninput = (e) => { opacity = e.target.value / 100; warp?.setOpacity(opacity); };
+    $('#undo').onclick = () => { if (cur.x != null || cur.lat != null) cur = {}; else { spots.pop(); changed = true; } draw(); };
+    $('#chg').onclick = () => choosePicture($('#chg'));
+    $('#fsave').onclick = () => busy($('#fsave'), async () => {
+      const btn = $('#fsave');
+      btn.textContent = img.bytes ? 'Uploading the picture…' : 'Saving…';
+      try {
+        const map = await B.saveMap({ code: id, image: img.fresh ? img : null, pts: spots });
+        PICS.set(`${id}/${map.id}`, { url: img.url });
+        ls.set('crew:mapview', 'festival');
+        toast('Festival map saved. Your crew will see it in a moment.');
+        if (gen === S.gen) go(`#crew/${id}`);
+      } catch (e) { if (gen !== S.gen) return toast(friendly(e)); btn.textContent = 'Save for the crew'; $('#fe').textContent = friendly(e); }
+    });
+
+    function step() {
+      if (cur.x != null && cur.lat != null) {
+        if (spots.length >= MAX_SPOTS) { toast(`That’s ${MAX_SPOTS} spots already. Undo one first.`); cur = {}; }
+        else { spots.push(cur); cur = {}; changed = true; }
+      }
+      draw();
+    }
+
+    function draw() {
+      const n = spots.length + 1;
+      const dot = (k, half) => L.divIcon({ className: '', html: `<div class="fm-dot${half ? ' half' : ''}">${k}</div>`, iconSize: [0, 0] });
+      pl.clearLayers(); rl.clearLayers();
+      spots.forEach((sp, i) => {
+        L.marker(L.latLng(-sp.y, sp.x), { icon: dot(i + 1), draggable: true, keyboard: false, title: `Spot ${i + 1}` })
+          .on('dragend', (e) => { const ll = e.target.getLatLng(); sp.x = clamp(ll.lng, 0, img.w); sp.y = clamp(-ll.lat, 0, img.h); changed = true; draw(); }).addTo(pl);
+        L.marker([sp.lat, sp.lng], { icon: dot(i + 1), draggable: true, keyboard: false, title: `Spot ${i + 1}` })
+          .on('dragend', (e) => { const ll = e.target.getLatLng(); sp.lat = ll.lat; sp.lng = ll.lng; changed = true; draw(); }).addTo(rl);
+      });
+      if (cur.x != null) L.marker(L.latLng(-cur.y, cur.x), { icon: dot(n, true), interactive: false }).addTo(pl);
+      if (cur.lat != null) L.marker([cur.lat, cur.lng], { icon: dot(n, true), interactive: false }).addTo(rl);
+
+      F = fit(spots);
+      if (warp) { rm.removeLayer(warp); warp = null; }
+      if (F && !F.flipped) {
+        warp = warpedLayer(L, img.url, img.w, img.h, F.toGeo, opacity).addTo(rm);
+        const me = S.myPos && F.toPic(S.myPos.lat, S.myPos.lng);
+        if (me) L.marker(L.latLng(-me.y, me.x), { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [0, 0] }), interactive: false, zIndexOffset: -1000 }).addTo(pl);
+      }
+
+      const half = cur.x != null || cur.lat != null;
+      $('#step').textContent = cur.x != null && cur.lat == null ? `Spot ${n}: now tap the same place on the real map${GEO ? ', or “I’m standing here” if you’re on it' : ''}.`
+        : cur.lat != null && cur.x == null ? `Spot ${n}: now tap the same place on the festival map.`
+        : n === 1 ? 'Spot 1: tap a place on the festival map that you can also find on the real map, like the main stage or the entrance.'
+        : n === 2 ? 'Spot 2: now another place, far from spot 1.'
+        : spots.length >= MAX_SPOTS ? 'That’s plenty of spots. Check the festival map sits over the real map, then save.'
+        : `Check the festival map sits over the real map below, then save. A spot ${n} on the far side makes it more accurate. Drag a numbered spot to adjust it.`;
+      $('#pp').classList.toggle('next', (half || spots.length < 2) && cur.x == null);
+      $('#rp').classList.toggle('next', cur.x != null && cur.lat == null);
+
+      let msg = '', warn = '';
+      if (!F) msg = spots.length ? 'Match one more spot to line the map up.' : 'Match at least two spots to line the map up.';
+      else if (F.flipped) warn = 'These spots don’t fit together: the picture would have to be flipped over. Check each number is on the same place in both maps, or undo and try again.';
+      else {
+        const wide = img.w / F.scale;
+        msg = `Lined up with ${spots.length} spots. The picture covers about ${fmtDist(wide)} from side to side.`;
+        const [a, b] = spots;
+        if (wide < 40 || wide > 20000) warn = 'That size looks wrong for a festival. Check the spots are on the same places.';
+        else if (spots.length === 2 && (distM(a, b) < 40 || Math.hypot(a.x - b.x, a.y - b.y) < 0.15 * Math.max(img.w, img.h))) warn = 'Spots 1 and 2 are close together, so this may be rough. Spread them out, or add a third.';
+        else if (spots.length >= 4 && F.worst > 25) warn = `Spot ${F.worstAt + 1} is about ${fmtDist(F.worst)} off from the others. Drag it to fix it, or undo it.`;
+        else if (spots.length >= 4) msg += ` The spots agree to within ${fmtDist(F.worst)}.`;
+      }
+      $('#fitmsg').textContent = msg; $('#fitmsg').hidden = !msg;
+      $('#fitwarn').textContent = warn; $('#fitwarn').hidden = !warn;
+      $('#opbox').hidden = !warp;
+      $('#undo').disabled = !half && !spots.length;
+      $('#fsave').disabled = !(F && !F.flipped && changed);
+    }
+    draw();
+  }
 }
 
 /* ---------------- compass ---------------- */

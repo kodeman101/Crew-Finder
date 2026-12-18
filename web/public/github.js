@@ -7,6 +7,10 @@
 //   Each person edits only their own comment, so two phones never overwrite each other.
 // - GitHub allows about 500 writes an hour per account, shared by the whole crew, so position
 //   uploads are spaced out by crew size (see writeGap) and reads use ETags, which GitHub doesn't count.
+// - A festival map picture is a file in the gist (festival-map.txt), encrypted the same way. How it lines
+//   up with the real world is kept with the crew's name, and each phone downloads the picture once.
+
+import { b64, dataUrl, picStore, MAX_SPOTS } from './festmap.js';
 
 const API = 'https://api.github.com';
 const STATUSES = new Set(['ok', 'moving', 'meet', 'low', 'help']);
@@ -16,14 +20,16 @@ const GIST_NOTE = `# Crew Finder crew
 
 This secret gist is a crew in Crew Finder, the festival friend-finder.
 Its comments hold the crew's names and locations, encrypted with a key that only the invite link has.
+festival-map.txt, if there is one, is the crew's festival map picture, encrypted the same way.
 
 Delete this gist to end the crew and remove its data.
 `;
 
 /* ---------- small helpers ---------- */
 const te = new TextEncoder(), td = new TextDecoder();
+const MAP_FILE = 'festival-map.txt', MAP_MAX_TEXT = 900000, MAP_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const b64u = {
-  enc: (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  enc: (u8) => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
   dec: (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0)),
 };
 const nowIso = () => new Date().toISOString();
@@ -77,6 +83,17 @@ async function seal(c, obj) {
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode(c.id) }, await cryptoKey(c), te.encode(JSON.stringify(obj)));
   return `cf1.${b64u.enc(iv)}.${b64u.enc(new Uint8Array(ct))}`;
 }
+// Pictures are sealed to their own id, so an old or swapped file can't pass as the current map.
+async function sealBytes(c, ad, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode(ad) }, await cryptoKey(c), bytes);
+  return `cf1.${b64u.enc(iv)}.${b64u.enc(new Uint8Array(ct))}`;
+}
+async function openBytes(c, ad, body) {
+  const m = /^cf1\.([\w-]{16})\.([\w-]{20,})$/.exec(String(body || '').trim());
+  if (!m) return null;
+  try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64u.dec(m[1]), additionalData: te.encode(ad) }, await cryptoKey(c), b64u.dec(m[2]))); } catch { return null; }
+}
 const opened = new Map(); // comment body -> decrypted record, so a poll that changed one comment decrypts one
 async function unseal(c, body) {
   const m = /^cf1\.([\w-]{16})\.([\w-]{20,})$/.exec(String(body || '').trim());
@@ -116,6 +133,17 @@ function cleanMeetup(m) {
   if (lat == null || lng == null || !label) return null;
   return { lat, lng, label, note: text(m.note, 80), meet_at: iso(m.meet_at), set_by: isUuid(m.set_by) ? m.set_by : null, updated_at: iso(m.updated_at) || nowIso() };
 }
+function cleanMap(m) {
+  if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !/^[\w-]{8,40}$/.test(m.id)) return null;
+  const size = (v) => (Number.isInteger(v) && v > 0 && v <= 8192 ? v : null);
+  const w = size(m.w), h = size(m.h);
+  if (!w || !h || !Array.isArray(m.pts)) return null;
+  const pts = m.pts.slice(0, MAX_SPOTS)
+    .map((p) => ({ x: numIn(p?.x, 0, w), y: numIn(p?.y, 0, h), lat: numIn(p?.lat, -90, 90), lng: numIn(p?.lng, -180, 180) }))
+    .filter((p) => p.x != null && p.y != null && p.lat != null && p.lng != null);
+  if (pts.length < 2) return null;
+  return { id: m.id, w, h, type: MAP_TYPES.has(m.type) ? m.type : 'image/jpeg', pts, set_by: isUuid(m.set_by) ? m.set_by : null, updated_at: iso(m.updated_at) };
+}
 
 /* ---------- invite links ---------- */
 // #join=<gist id>.<encryption key>.<GitHub token>. It's after the #, so it never reaches any server.
@@ -130,6 +158,7 @@ export default function githubBackend({ ls, uid }) {
   const save = () => ls.put('crew:crews', crews.map(({ id, key, token, name, mine, cid, crewCid, n, joined_at }) => ({ id, key, token, name, mine, cid, crewCid, n, joined_at })));
   const find = (id) => crews.find((c) => c.id === id);
   const etags = new Map(); // gist id -> { etag, list }
+  const pics = new Map(); // gist id/map/picture id -> promise of { url }
   let myPos = ls.json('crew:mypos', { sharing: false, status: 'ok', note: null });
   const profile = () => ls.json('crew:profile', null);
 
@@ -170,7 +199,14 @@ export default function githubBackend({ ls, uid }) {
     c.crewCid = crewCid;
     const name = text(info.name, 40) || 'Crew';
     if (c.name !== name || c.n !== members.length) { c.name = name; c.n = members.length; save(); }
-    return { info, state: { crew: { id: c.id, code: c.id, name, created_at: iso(info.created_at) }, meetup: cleanMeetup(info.meetup), members, mine: !!c.mine } };
+    return { info, state: { crew: { id: c.id, code: c.id, name, created_at: iso(info.created_at) }, meetup: cleanMeetup(info.meetup), map: cleanMap(info.map), members, mine: !!c.mine } };
+  }
+
+  async function writeInfo(c, info) {
+    const body = await seal(c, info);
+    if (c.crewCid) await gh(c.token, 'PATCH', `/gists/${c.id}/comments/${c.crewCid}`, { body });
+    else c.crewCid = (await gh(c.token, 'POST', `/gists/${c.id}/comments`, { body })).data.id;
+    etags.delete(c.id);
   }
 
   function myRecord() {
@@ -273,7 +309,7 @@ export default function githubBackend({ ls, uid }) {
       const g = await gh(acct.token, 'POST', '/gists', { description: 'Crew Finder crew (encrypted)', public: false, files: { 'crew-finder.md': { content: GIST_NOTE } } });
       const c = { id: g.data.id, key, token: acct.token, name, mine: true, cid: null, crewCid: null, n: 1, joined_at: nowIso() };
       try {
-        const info = { v: 1, kind: 'crew', name, created_at: nowIso(), created_by: uid, meetup: null };
+        const info = { v: 1, kind: 'crew', name, created_at: nowIso(), created_by: uid, meetup: null, map: null };
         c.crewCid = (await gh(c.token, 'POST', `/gists/${c.id}/comments`, { body: await seal(c, info) })).data.id;
         await writeMe(c);
       } catch (e) {
@@ -328,11 +364,66 @@ export default function githubBackend({ ls, uid }) {
       const { info } = await readCrew(c);
       info.meetup = meetup ? cleanMeetup({ ...meetup, set_by: uid, updated_at: nowIso() }) : null;
       if (meetup && !info.meetup) throw new Error('Pick a spot and give it a name.');
-      const body = await seal(c, info);
-      if (c.crewCid) await gh(c.token, 'PATCH', `/gists/${c.id}/comments/${c.crewCid}`, { body });
-      else c.crewCid = (await gh(c.token, 'POST', `/gists/${c.id}/comments`, { body })).data.id;
-      etags.delete(c.id);
+      await writeInfo(c, info);
       return { ok: true };
+    },
+
+    /* the festival map: a picture everyone sees the crew on */
+    // image (a new picture: { bytes, type, w, h }) is optional when only the spots changed.
+    async saveMap({ code, image, pts }) {
+      const c = find(code);
+      if (!c) throw new Error('You’re not in this crew any more.');
+      etags.delete(c.id);
+      const { info } = await readCrew(c);
+      let pic = cleanMap(info.map);
+      if (image) {
+        const id = b64u.enc(crypto.getRandomValues(new Uint8Array(12)));
+        const content = await sealBytes(c, `${c.id}/map/${id}`, image.bytes);
+        if (content.length > MAP_MAX_TEXT) throw new Error('That picture is too big to share. Try a smaller screenshot of the map.');
+        // The picture goes up first, so nobody is pointed at a picture that isn't there yet.
+        await gh(c.token, 'PATCH', `/gists/${c.id}`, { files: { [MAP_FILE]: { content } } });
+        await picStore.put(c.id, { id, type: image.type, bytes: image.bytes });
+        pic = { id, w: image.w, h: image.h, type: image.type };
+      }
+      if (!pic) throw new Error('Add the festival map picture first.');
+      const map = cleanMap({ ...pic, pts, set_by: uid, updated_at: nowIso() });
+      if (!map) throw new Error('Match at least two spots on the picture and the real map.');
+      info.map = map;
+      await writeInfo(c, info);
+      return map;
+    },
+
+    async removeMap({ code }) {
+      const c = find(code);
+      if (!c) throw new Error('You’re not in this crew any more.');
+      etags.delete(c.id);
+      const { info } = await readCrew(c);
+      info.map = null;
+      await writeInfo(c, info);
+      await gh(c.token, 'PATCH', `/gists/${c.id}`, { files: { [MAP_FILE]: null } }).catch(() => {});
+      picStore.del(c.id);
+      return { ok: true };
+    },
+
+    // The picture for a crew's map, from this phone if it has it, otherwise downloaded once from the gist.
+    mapImage({ code, map }) {
+      const c = find(code);
+      if (!c || !map) return Promise.reject(new Error('No festival map.'));
+      const k = `${c.id}/map/${map.id}`;
+      if (!pics.has(k)) {
+        pics.set(k, (async () => {
+          const have = await picStore.get(c.id);
+          if (have?.id === map.id && have.bytes) return { url: dataUrl(have.bytes, map.type) };
+          const r = await gh(c.token, 'GET', `/gists/${c.id}`);
+          const f = r.data?.files?.[MAP_FILE];
+          const bytes = f && !f.truncated ? await openBytes(c, k, f.content) : null;
+          if (!bytes) throw new GhError('other', 'Couldn’t open the festival map. Whoever added it can try adding it again.');
+          await picStore.put(c.id, { id: map.id, type: map.type, bytes });
+          return { url: dataUrl(bytes, map.type) };
+        })());
+        pics.get(k).catch(() => setTimeout(() => pics.delete(k), 30000)); // try again later
+      }
+      return pics.get(k);
     },
 
     async leave({ code }) {
@@ -341,6 +432,7 @@ export default function githubBackend({ ls, uid }) {
         stop(c);
         if (c.cid) await gh(c.token, 'DELETE', `/gists/${c.id}/comments/${c.cid}`).catch((e) => { if (e.code !== 'gone' && e.code !== 'auth') throw e; });
       }
+      picStore.del(code);
       crews = crews.filter((x) => x.id !== code); save();
       return { ok: true };
     },
@@ -351,6 +443,7 @@ export default function githubBackend({ ls, uid }) {
       if (!c) return { ok: true };
       stop(c);
       await gh(c.token, 'DELETE', `/gists/${c.id}`).catch((e) => { if (e.code !== 'gone') throw e; });
+      picStore.del(code);
       crews = crews.filter((x) => x.id !== code); save();
       return { ok: true };
     },

@@ -2,6 +2,8 @@
 // and nothing leaves the page. Used by demo.html (and the Claude link), where real GPS and GitHub
 // can't be reached. Same shape as github.js, so the screens are exactly the real ones.
 
+import { dataUrl } from './festmap.js';
+
 const W = 630, H = 490; // size of the drawn site map, in map units
 const C = { lat: -28.0, lng: 153.0 };
 const SPAN = { lat: 0.0044, lng: 0.0064 }; // about 490 m by 630 m
@@ -33,6 +35,14 @@ ${[0, 1, 2, 3].map((i) => `<rect x="${236 + i * 38}" y="${322}" width="30" heigh
 <text x="311" y="362" font-size="12">Food trucks</text><text x="55" y="288" font-size="11">Toilets</text><text x="585" y="54" font-size="11">Toilets</text>
 <text x="518" y="374" font-size="11" fill="#16110E">First aid</text><text x="200" y="270" font-size="12">Big tree</text><text x="315" y="478" font-size="12" fill="#16110E">Entry</text>
 <text x="113" y="468" font-size="13" fill="#9fb58f">Camping</text></g></svg>`;
+
+// A sample "printed" festival map: the same site, turned on its side with a title, like a festival's own map.
+const PAD = 30, TOP = 70, SW = H + PAD * 2, SH = W + PAD * 2 + TOP;
+const toSample = (x, y) => ({ x: PAD + H - y, y: TOP + PAD + x }); // site map -> sample picture
+const SAMPLE = `<svg xmlns="http://www.w3.org/2000/svg" width="${SW}" height="${SH}" viewBox="0 0 ${SW} ${SH}" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-weight="800">
+<rect width="${SW}" height="${SH}" fill="#F3E3C8"/><rect x="${PAD - 8}" y="${TOP + PAD - 8}" width="${H + 16}" height="${W + 16}" rx="14" fill="#2E241D"/>
+<text x="${SW / 2}" y="44" font-size="30" text-anchor="middle" fill="#16110E">SUNSET FIELDS 2027 · SITE MAP</text>
+<g transform="translate(${PAD + H} ${TOP + PAD}) rotate(90)">${SITE.replace('<svg ', `<svg width="${W}" height="${H}" `)}</g></svg>`;
 
 export default function demoBackend({ ls, uid }) {
   const friends = () => [
@@ -123,6 +133,7 @@ export default function demoBackend({ ls, uid }) {
       return {
         crew: { id: c.id, code: c.id, name: c.name, created_at: c.created_at }, mine: c.mine,
         meetup: c.meetup && { ...c.meetup },
+        map: c.map && { ...c.map, pts: c.map.pts.map((p) => ({ ...p })) },
         members: [...c.people.map(member), ...(m ? [m] : [])],
       };
     },
@@ -136,6 +147,22 @@ export default function demoBackend({ ls, uid }) {
       const c = find(code);
       if (c) c.meetup = meetup && { ...meetup, set_by: uid, updated_at: new Date().toISOString() };
       return { ok: true };
+    },
+    // Festival map, kept in this page only.
+    async saveMap({ code, image, pts }) {
+      const c = find(code);
+      if (!c) throw new Error('That crew isn’t in this demo any more.');
+      if (image) { c.pic = { url: image.url || dataUrl(image.bytes, image.type) }; c.map = { id: `pic-${Math.random().toString(36).slice(2, 10)}`, w: image.w, h: image.h, type: image.type }; }
+      if (!c.map) throw new Error('Add the festival map picture first.');
+      c.map = { ...c.map, pts: pts.map(({ x, y, lat, lng }) => ({ x, y, lat, lng })), set_by: uid, updated_at: new Date().toISOString() };
+      return c.map;
+    },
+    async removeMap({ code }) { const c = find(code); if (c) c.map = c.pic = null; return { ok: true }; },
+    async mapImage({ code }) { const c = find(code); if (!c?.pic) throw new Error('No festival map.'); return c.pic; },
+    // A ready-made picture with three spots already matched, so the demo shows the whole idea in one tap.
+    sampleMap() {
+      const spots = [[315, 54], [315, 473], [555, 250]].map(([x, y]) => ({ ...toSample(x, y), ...ll(x, y) }));
+      return { url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(SAMPLE)}`, type: 'image/svg+xml', w: SW, h: SH, pts: spots };
     },
     async leave({ code }) { crews = crews.filter((c) => c.id !== code); return { ok: true }; },
     async end({ code }) { crews = crews.filter((c) => c.id !== code); return { ok: true }; },

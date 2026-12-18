@@ -43,6 +43,8 @@ A demo with sample friends and a pretend festival map is at `/demo.html` on the 
 
 **Invite friends:** Tap **Send invite** and send the link. Friends open it, pick a name and they're in. Turn on **Share my location**, allow location when asked, and keep the page open in front.
 
+**Festival map:** On the crew screen, tap **Add festival map** and choose the festival's own site map (a screenshot from their website or app, or a straight-on photo of the printed map). Then match a few places on the picture with the real map, like the main stage and the entrance: tap the place on the picture, then tap it on the real map, or tap **I'm standing here** if you're on it. Two spots work for a map that's drawn to scale; three or more also fix a map that's squashed or stretched. The picture is laid over the real map so you can check it lines up, and you can drag any numbered spot to adjust it. Tap **Save for the crew** and everyone sees each other, and the meet-up, on the festival map. **Street map** on the map switches back. Anyone in the crew can add, line up again or remove it. If you're setting it up before you go, the search box finds the festival's town or venue on the real map.
+
 **How it works, and what to know:**
 
 - Names, positions, statuses and the meet-up are comments on the crew's gist, each encrypted (AES-256) in the browser. The key is only in the invite link, after the `#`, which browsers never send to any server. GitHub only stores scrambled text.
@@ -50,7 +52,8 @@ A demo with sample friends and a pretend festival map is at `/demo.html` on the 
 - **Leave this crew** removes only you. **End crew for everyone** (for whoever started it) deletes the gist and everything in it.
 - GitHub allows about 500 updates an hour per account, shared by the whole crew, so uploads are spaced out by crew size: about every 15 seconds for 2 people, every 50 seconds for 6, and every 80 seconds for 10. If you're standing still, it updates every 2 minutes. Status changes and "stop sharing" go straight away. A crew holds up to 40 people.
 - Everyone in a crew holds the same key and token, so a crew member who knew how could change other people's entries. It's built for a group of friends who trust each other.
-- The map pictures come from OpenStreetMap (free, no account). The Find compass works without them.
+- The festival map picture is saved in the crew's gist as `festival-map.txt`, encrypted the same way. Big photos are shrunk to under about 640 KB first, so they fit GitHub's 1 MB per file. Each phone downloads it once and keeps a copy.
+- The street map pictures, and the place search on the festival map screen, come from OpenStreetMap (free, no account). The search sends only what you type. The Find compass works without either.
 
 **Try it on your computer:** `python3 -m http.server 8000 --directory web/public`, then open http://localhost:8000.
 
@@ -141,5 +144,5 @@ Checks: `npm run typecheck` and `npm test` (distance and direction maths).
 ## Ideas for later
 
 - Push notifications when a friend taps "Need help", even if your app is closed (with `expo-notifications`)
-- An offline festival site map you download before the day
+- An offline festival site map you download before the day (the website version has a festival map now; the phone app doesn't yet)
 - Bluetooth "nearby" detection for when there's no signal at all
