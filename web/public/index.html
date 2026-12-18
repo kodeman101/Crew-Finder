@@ -7,9 +7,12 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Crew Finder</title>
+<!-- Runs entirely on GitHub: this page talks only to GitHub's API (and OpenStreetMap for the map pictures). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <style>
 :root{--bg:#16110E;--card:#231B16;--card2:#2E241D;--ink:#F7ECDF;--mute:#BCA896;--line:#3A2F26;--hot:#FF4F2E;--red:#E5243F;--amber:#C98A12;--blue:#3B82F6}
@@ -65,13 +68,17 @@ button{font:inherit}
 .dial svg{transition:transform .25s linear}
 .big{font-size:54px;font-weight:900;margin:24px 0 0}
 .sheet{position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.5);display:flex;align-items:flex-end}
-.sheet>div{background:var(--card);width:100%;max-width:640px;margin:0 auto;border-radius:22px 22px 0 0;padding:18px 18px calc(28px + env(safe-area-inset-bottom))}
+.sheet>div{background:var(--card);width:100%;max-width:640px;max-height:92vh;overflow:auto;margin:0 auto;border-radius:22px 22px 0 0;padding:18px 18px calc(28px + env(safe-area-inset-bottom))}
+.steps{margin:10px 0 0;padding-left:22px;color:var(--ink);font-size:15px}.steps li{margin-bottom:6px}.steps a,.lnk{color:var(--hot);font-weight:700}
+.lnk{background:none;border:0;padding:0;font:inherit;font-weight:700;cursor:pointer;text-decoration:underline}
+#banner{background:var(--card2);color:var(--ink);font-size:14px;font-weight:600;padding:10px 16px;text-align:center;border-bottom:1px solid var(--line)}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:700;z-index:3000;max-width:90vw}
 @media (prefers-reduced-motion:reduce){.dial svg,.sw span,.sw span:after{transition:none}}
 </style>
 </head>
 <body>
 <header><button id="back" hidden>‹ Back</button><h1 id="title">Crew Finder</h1><button id="act" class="r" hidden></button></header>
+<div id="banner" hidden></div>
 <main id="app"><p class="mu">Loading…</p></main>
 <div id="sheet" class="sheet" hidden></div>
 <div id="toast" class="toast" hidden role="status"></div>

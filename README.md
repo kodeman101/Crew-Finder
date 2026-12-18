@@ -24,26 +24,35 @@ Mock-ups of the main screens (sample names, stand-in map).
 
 ---
 
-## Web version on Netlify (no Supabase needed)
+## Website on GitHub (nothing else needed)
 
-The `web/` folder is a website version of Crew Finder that runs entirely on Netlify: the page, one small server function (`web/netlify/functions/api.mjs`) and Netlify's built-in storage (Netlify Blobs). There are no accounts, keys or settings to fill in. Anyone can open it in Safari or Chrome with nothing to install.
+The `web/public` folder is a website version of Crew Finder that runs entirely on GitHub. GitHub Pages hosts the page, and each crew's data is kept in a secret gist on the GitHub account of the person who started the crew. There's no other server, no Supabase and no Netlify. Friends don't need an account or an app: they open the invite link in Safari or Chrome.
 
-It shares your location **only while the page is open and the screen is on**, and friends' pins refresh about every 8 seconds. Web crews are separate from the phone app's Supabase crews.
+It shares your location **only while the page is open and the screen is on**. Friends' pins refresh every 10 to 30 seconds, depending on how big the crew is. Web crews are separate from the phone app's Supabase crews.
 
-**Put it online (works from a phone):**
+**Put it online (one time, about 2 minutes):**
 
-1. Go to [app.netlify.com](https://app.netlify.com) and sign up with GitHub.
-2. Choose **Add new project → Import an existing project → GitHub**, then pick **crew-finder**.
-3. Leave every setting as it is (Netlify reads `netlify.toml`) and tap **Deploy**.
-4. Open the link it gives you, like `https://crew-finder-abc123.netlify.app`. In Safari, tap **Share → Add to Home Screen**.
+1. Free GitHub Pages needs a **public** repo: **Settings → General → Danger Zone → Change visibility**. With GitHub Pro it can stay private. (The repo holds no keys or passwords.)
+2. Open **Settings → Pages**. Under **Build and deployment**, set **Source** to **GitHub Actions**.
+3. Open **Actions → Deploy website to GitHub Pages → Run workflow**. After that it updates by itself every time `main` changes.
+4. Open **https://kodeman101.github.io/crew-finder/**. In Safari, tap **Share → Add to Home Screen**.
 
-Each time you push changes to GitHub, Netlify updates the site by itself. Netlify Drop (drag and drop) won't work for this version, because drag-and-drop deploys don't include the server function.
+A demo with sample friends and a pretend festival map is at `/demo.html` on the same site. It needs no GitHub account and shares nothing.
 
-**Using it:** Pick a name, start a crew and tap **Send invite**. Friends open the link, pick a name and they're in. Turn on **Share my location**, allow location when asked, and keep the page open in front.
+**Start a crew (only the person starting it, once):** Tap **Create crew → Connect GitHub**. The link opens GitHub's new-token page with only the **gist** box ticked. Set **Expiration** to last past the festival, tap **Generate token**, copy it and paste it into Crew Finder.
 
-**How it keeps things private:** Each browser makes a random id and secret key, stored on that phone. Only members of a crew can see that crew, and only you can change your own location. Clearing the browser's data means starting again with a new name.
+**Invite friends:** Tap **Send invite** and send the link. Friends open it, pick a name and they're in. Turn on **Share my location**, allow location when asked, and keep the page open in front.
 
-**Try it on your computer:** `npm i -g netlify-cli`, then run `netlify dev` in the repo folder.
+**How it works, and what to know:**
+
+- Names, positions, statuses and the meet-up are comments on the crew's gist, each encrypted (AES-256) in the browser. The key is only in the invite link, after the `#`, which browsers never send to any server. GitHub only stores scrambled text.
+- The invite link also carries your GitHub token, so friends can post to the crew without a GitHub account. The token can only touch gists, but **anyone with the link could read or change your gists**. Make a token just for Crew Finder, give it an expiry, and only send links to friends. Deleting the token at [github.com/settings/tokens](https://github.com/settings/tokens) cuts off every link at once.
+- **Leave this crew** removes only you. **End crew for everyone** (for whoever started it) deletes the gist and everything in it.
+- GitHub allows about 500 updates an hour per account, shared by the whole crew, so uploads are spaced out by crew size: about every 15 seconds for 2 people, every 50 seconds for 6, and every 80 seconds for 10. If you're standing still, it updates every 2 minutes. Status changes and "stop sharing" go straight away. A crew holds up to 40 people.
+- Everyone in a crew holds the same key and token, so a crew member who knew how could change other people's entries. It's built for a group of friends who trust each other.
+- The map pictures come from OpenStreetMap (free, no account). The Find compass works without them.
+
+**Try it on your computer:** `python3 -m http.server 8000 --directory web/public`, then open http://localhost:8000.
 
 ## 1. Set up the free backend (about 10 minutes)
 

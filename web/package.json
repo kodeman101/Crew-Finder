@@ -1,9 +1,0 @@
-{
-  "name": "crew-finder-web",
-  "private": true,
-  "type": "module",
-  "description": "Crew Finder website. Runs entirely on Netlify (static page + one function + Netlify Blobs).",
-  "dependencies": {
-    "@netlify/blobs": "^11.1.14"
-  }
-}
