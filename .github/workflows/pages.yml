@@ -25,8 +25,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/configure-pages@v6
+      # The site at the top, and again at web/public/ so links made while Pages
+      # deployed straight from the branch keep working.
+      - name: Put the site together
+        run: |
+          mkdir -p _site/web
+          cp -R web/public/. _site/
+          cp -R web/public _site/web/public
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: web/public
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v5

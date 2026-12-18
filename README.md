@@ -35,7 +35,7 @@ It shares your location **only while the page is open and the screen is on**. Fr
 1. Free GitHub Pages needs a **public** repo (with GitHub Pro it can be private). The repo holds no keys or passwords.
 2. Open **Settings → Pages**. Under **Build and deployment**, set **Source** to **GitHub Actions** (best: the workflow in `.github/workflows/pages.yml` then publishes `web/public` every time `main` changes). If you leave it on **Deploy from a branch** (`main`, `/ (root)`), it works too: the `index.html` at the top of the repo forwards to `web/public/`.
 3. With **GitHub Actions**, open **Actions → Deploy website to GitHub Pages → Run workflow** once.
-4. Open **https://kodeman101.github.io/crew-finder/**. In Safari, tap **Share → Add to Home Screen**.
+4. Open **https://kodeman101.github.io/Crew-Finder/**. In Safari, tap **Share → Add to Home Screen**.
 
 A demo with sample friends and a pretend festival map is at `/demo.html` on the same site. It needs no GitHub account and shares nothing.
 
