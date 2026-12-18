@@ -2,19 +2,23 @@
 // encrypted in a secret gist (see github.js). The same page also runs as a demo with sample friends (demo.js).
 // Browsers only share GPS while the page is open, so this is the "no install" version.
 
+const DEMO = document.documentElement.dataset.mode === 'demo';
+
 /* ---------------- storage (can be missing, e.g. in private browsing) ---------------- */
+// The demo keeps its own keys, so trying it on the same site never touches your real name or crews.
+const NS = DEMO ? 'demo:' : '';
 const mem = new Map();
 const ls = {
-  get(k) { try { const v = localStorage.getItem(k); if (v != null) return v; } catch {} return mem.has(k) ? mem.get(k) : null; },
-  set(k, v) { mem.set(k, v); try { localStorage.setItem(k, v); } catch {} },
-  del(k) { mem.delete(k); try { localStorage.removeItem(k); } catch {} },
+  get(k) { k = NS + k; try { const v = localStorage.getItem(k); if (v != null) return v; } catch {} return mem.has(k) ? mem.get(k) : null; },
+  set(k, v) { k = NS + k; mem.set(k, v); try { localStorage.setItem(k, v); } catch {} },
+  del(k) { k = NS + k; mem.delete(k); try { localStorage.removeItem(k); } catch {} },
   json(k, d) { try { return JSON.parse(ls.get(k)) ?? d; } catch { return d; } },
   put(k, v) { ls.set(k, JSON.stringify(v)); },
 };
 const sess = {
-  get(k) { try { const v = sessionStorage.getItem(k); if (v != null) return v; } catch {} return mem.get('s:' + k) ?? null; },
-  set(k, v) { mem.set('s:' + k, v); try { sessionStorage.setItem(k, v); } catch {} },
-  del(k) { mem.delete('s:' + k); try { sessionStorage.removeItem(k); } catch {} },
+  get(k) { k = NS + k; try { const v = sessionStorage.getItem(k); if (v != null) return v; } catch {} return mem.get('s:' + k) ?? null; },
+  set(k, v) { k = NS + k; mem.set('s:' + k, v); try { sessionStorage.setItem(k, v); } catch {} },
+  del(k) { k = NS + k; mem.delete('s:' + k); try { sessionStorage.removeItem(k); } catch {} },
 };
 
 /* ---------------- identity & backend ---------------- */
@@ -27,7 +31,6 @@ const ME = (() => {
   ls.put('crew:me', { id });
   return { id };
 })();
-const DEMO = document.documentElement.dataset.mode === 'demo';
 const B = (await import(DEMO ? './demo.js' : './github.js')).default({ ls, uid: ME.id });
 const GEO = B.geo || navigator.geolocation;
 
