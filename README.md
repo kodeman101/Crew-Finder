@@ -13,6 +13,15 @@ An iPhone and Android app for finding your friends at festivals and concerts. Ea
 - **Find compass.** A big arrow and distance point you to a friend or the meet-up. It doesn't need map tiles, so it still works when the map won't load in a crowd.
 - **Privacy.** Only people in your crews can see you. Turning sharing off hides your position straight away. "Delete my data" removes everything.
 
+
+## Screenshots
+
+Mock-ups of the main screens (sample names, stand-in map).
+
+| Home | Live map | Status and crew | Find compass |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/1-home.png" width="200" alt="Home screen with crews and join box"> | <img src="docs/screenshots/2-live-map.png" width="200" alt="Live map with friends' pins and a help alert"> | <img src="docs/screenshots/3-status-meetup-crew.png" width="200" alt="Status, meet-up and crew list"> | <img src="docs/screenshots/4-find-compass.png" width="200" alt="Compass arrow pointing to a friend"> |
+
 ---
 
 ## 1. Set up the free backend (about 10 minutes)
