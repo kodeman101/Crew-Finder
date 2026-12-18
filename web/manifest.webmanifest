@@ -1,0 +1,9 @@
+{
+  "name": "Crew Finder",
+  "short_name": "Crew Finder",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#16110E",
+  "theme_color": "#16110E",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

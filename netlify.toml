@@ -1,0 +1,12 @@
+# Publishes the web version of Crew Finder (the web/ folder).
+[build]
+  base = "web"
+  publish = "."
+  command = "node build-config.mjs"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Permissions-Policy = "geolocation=(self)"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "same-origin"

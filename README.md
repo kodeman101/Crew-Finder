@@ -24,6 +24,21 @@ Mock-ups of the main screens (sample names, stand-in map).
 
 ---
 
+## Web version on Netlify (quickest way to try it)
+
+The `web/` folder is a website version of Crew Finder that uses the same Supabase backend, so the web and phone apps share the same crews. Anyone can open it in Safari or Chrome with nothing to install. It shares your location **only while the page is open and the screen is on**. Use the phone app for sharing from your pocket.
+
+1. Do step 1 below (Supabase) if you haven't already.
+2. Go to [app.netlify.com](https://app.netlify.com), sign up with GitHub and choose **Add new project → Import an existing project → GitHub**, then pick **crew-finder**. Netlify reads the settings from `netlify.toml`, so leave the build settings as they are.
+3. Before deploying (or later in **Project configuration → Environment variables**), add two variables:
+   - `SUPABASE_URL`: your Supabase Project URL
+   - `SUPABASE_PUBLISHABLE_KEY`: your Supabase publishable key (never the secret key)
+4. Click **Deploy**. You get a link like `https://crew-finder-abc123.netlify.app`. Open it on your phone, tap **Share → Add to Home Screen**, and send the link to your crew.
+
+If you skip the variables, the page asks for the URL and key the first time it opens (saved on that phone only).
+
+**Tips:** In **Your crew**, turn on **Share my location**, allow location when asked, and keep the page open in front. Invite links (`#join=CODE`) open the site and join the crew in one tap.
+
 ## 1. Set up the free backend (about 10 minutes)
 
 The app uses [Supabase](https://supabase.com) for sign-in, the database and live updates. The free plan is plenty for a group of friends.
