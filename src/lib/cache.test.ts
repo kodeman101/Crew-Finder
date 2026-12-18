@@ -38,6 +38,7 @@ const crewState = (id: string) => ({
     },
   ],
   meetup: null,
+  map: null,
 });
 
 test('saves and reads back each kind of copy with the time it was saved', async () => {
@@ -57,12 +58,14 @@ test('ignores a copy that is missing, broken or from an older version', async ()
   const { store } = memoryStore({
     'crew:cache:crews': '{not json',
     'crew:cache:me': JSON.stringify({ v: 0, savedAt: 1, data: { userId: 'u1' } }),
-    'crew:cache:crew:a': JSON.stringify({ v: 1, savedAt: 'yesterday', data: {} }),
+    'crew:cache:crew:a': JSON.stringify({ v: 2, savedAt: 'yesterday', data: {} }),
+    'crew:cache:crew:b': JSON.stringify({ v: 1, savedAt: 1, data: {} }),
   });
   const cache = createCache(store);
   assert.equal(await cache.loadCrews(), null);
   assert.equal(await cache.loadMe(), null);
   assert.equal(await cache.loadCrew('a'), null);
+  assert.equal(await cache.loadCrew('b'), null);
   assert.equal(await cache.loadCrew('nope'), null);
 });
 

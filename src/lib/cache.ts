@@ -1,7 +1,8 @@
 /**
  * The offline copy: what the app last saw, kept on the phone so it still opens and shows your
  * crew with no signal. It holds who you are, your crews, and each crew's members, their last
- * positions and the meet-up. Each save replaces the one before. Leaving a crew removes its copy,
+ * positions, the meet-up and how the festival map lines up. (The festival map picture itself is a
+ * file, kept by pictures.ts.) Each save replaces the one before. Leaving a crew removes its copy,
  * and "Delete my data" removes all of it.
  *
  * It takes the storage as an argument so the tests can run it without a phone. The app's copy,
@@ -23,7 +24,8 @@ export type Saved<T> = { data: T; savedAt: number };
 
 const PREFIX = 'crew:cache:';
 // Bump when the saved shape changes, so an older copy is ignored instead of misread.
-const VERSION = 1;
+// 2: crews carry their festival map.
+const VERSION = 2;
 
 export function createCache(store: KeyValueStore, now: () => number = Date.now) {
   async function read<T>(key: string): Promise<Saved<T> | null> {

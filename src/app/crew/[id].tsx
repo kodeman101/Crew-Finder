@@ -1,12 +1,13 @@
 import * as Haptics from 'expo-haptics';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Modal,
   Pressable,
   ScrollView,
+  StyleSheet,
   Share,
   Switch,
   Text,
@@ -16,10 +17,13 @@ import {
 } from 'react-native';
 import MapView, { Marker, type LongPressEvent } from 'react-native-maps';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { PictureMap, type Pin, type PictureMapHandle } from '../../components/PictureMap';
 import { Avatar, Button, Card, Chip, Field, H2, Muted, s, StatusTag } from '../../components/ui';
-import { clearMeetup, friendly, leaveCrew, setMeetup, setStatus, type Member } from '../../lib/api';
+import { clearMeetup, friendly, leaveCrew, setMeetup, setStatus, type CrewState, type Member } from '../../lib/api';
+import { usableFit, type Fit, type Point } from '../../lib/festmap';
 import { ageMin, bearingDeg, compassPoint, distanceM, fmtAgo, fmtDistance, fmtTime, fmtUntil, type LatLng } from '../../lib/geo';
-import { useCrew, useMyLocation, useTick } from '../../lib/hooks';
+import { useCrew, useMapChoice, useMyLocation, useTick } from '../../lib/hooks';
+import { removeFestivalMap, useFestivalPicture } from '../../lib/pictures';
 import { useSession } from '../../lib/session';
 import { C, STATUS_KEYS, STATUSES, type Status } from '../../lib/theme';
 import { backgroundRunning, backgroundSupported, getMode, isSharing, startSharing, stopSharing, type Mode } from '../../lib/tracking';
@@ -37,8 +41,22 @@ export default function CrewScreen() {
   const { pos: myPos, denied } = useMyLocation();
   const { height } = useWindowDimensions();
   const map = useRef<MapView>(null);
+  const pic = useRef<PictureMapHandle>(null);
   const fitted = useRef(false);
   useTick(20_000);
+  // Pick up a festival map saved on the line-up screen straight away.
+  useFocusEffect(
+    useCallback(() => {
+      reload();
+    }, [reload]),
+  );
+
+  // The festival map, when the crew has one, it lines up and the picture is on this phone.
+  const fest = state?.map ?? null;
+  const { uri: festUri, error: festError } = useFestivalPicture(fest?.path);
+  const F = useMemo(() => usableFit(fest?.spots), [fest]);
+  const [mapChoice, setMapChoice] = useMapChoice();
+  const festival = !!(fest && F && festUri && mapChoice === 'festival');
 
   const me = state?.members.find((m) => m.id === userId);
   const others = useMemo(() => (state?.members ?? []).filter((m) => m.id !== userId), [state, userId]);
@@ -75,6 +93,10 @@ export default function CrewScreen() {
         ...(myPos ? [myPos] : []),
         ...(state?.meetup ? [{ lat: state.meetup.lat, lng: state.meetup.lng }] : []),
       ];
+    if (festival && F && fest) {
+      pic.current?.show(onPicture(list, F, fest.width, fest.height));
+      return;
+    }
     if (!list.length) return;
     if (list.length === 1) {
       map.current?.animateToRegion({ latitude: list[0].lat, longitude: list[0].lng, latitudeDelta: 0.004, longitudeDelta: 0.004 }, 400);
@@ -87,6 +109,10 @@ export default function CrewScreen() {
   }
 
   function focus(p: LatLng) {
+    if (festival && F) {
+      pic.current?.show([F.toPic(p.lat, p.lng)]);
+      return;
+    }
     map.current?.animateToRegion({ latitude: p.lat, longitude: p.lng, latitudeDelta: 0.0025, longitudeDelta: 0.0025 }, 400);
   }
 
@@ -117,6 +143,19 @@ export default function CrewScreen() {
   }
 
   const stale = Date.now() - syncedAt > 90_000;
+
+  // Everyone on the festival map: friends, the meet-up and you.
+  const festPins: Pin[] =
+    festival && F
+      ? [
+          ...(state.meetup ? [{ key: 'meet', ...F.toPic(state.meetup.lat, state.meetup.lng), width: 60, height: 46, anchorY: 1, node: <MeetPin /> }] : []),
+          ...others.flatMap((m) => {
+            const p = where(m);
+            return p ? [{ key: m.id, ...F.toPic(p.lat, p.lng), width: 90, height: 56, anchorY: 17 / 56, node: <FriendPin m={m} /> }] : [];
+          }),
+          ...(myLatLng ? [{ key: 'me', ...F.toPic(myLatLng.lat, myLatLng.lng), width: 22, height: 22, node: <View style={meDot} /> }] : []),
+        ]
+      : [];
   const lastUpdate = fmtAgo(new Date(syncedAt || Date.now()).toISOString());
 
   return (
@@ -180,16 +219,35 @@ export default function CrewScreen() {
                 title={m.name}
                 description={`${STATUSES[m.position?.status ?? 'ok'].label} · ${fmtAgo(m.position?.recorded_at)}`}
               >
-                <View style={{ alignItems: 'center', opacity: old ? 0.55 : 1 }}>
-                  <Avatar name={m.name} color={m.color} size={34} ring={help ? C.red : undefined} />
-                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textShadowColor: '#000', textShadowRadius: 3, marginTop: 2 }}>
-                    {m.name.split(' ')[0]}
-                  </Text>
-                </View>
+                <FriendPin m={m} />
               </Marker>
             );
           })}
         </MapView>
+        {festival && F && fest && festUri && (
+          <PictureMap
+            ref={pic}
+            key={fest.path}
+            uri={festUri}
+            width={fest.width}
+            height={fest.height}
+            pins={festPins}
+            initial={onPicture(
+              [...state.members.map(where).filter((p): p is LatLng => !!p), ...(myLatLng ? [myLatLng] : []), ...(state.meetup ? [state.meetup] : [])],
+              F,
+              fest.width,
+              fest.height,
+            )}
+            onLongPress={(p) => setDraft(F.toGeo(p.x, p.y))}
+            style={StyleSheet.absoluteFill}
+            accessibilityLabel="Festival map with your crew on it"
+          />
+        )}
+        {F && festUri && (
+          <View style={{ position: 'absolute', left: 10, bottom: 10 }}>
+            <Button title={festival ? 'Street map' : 'Festival map'} kind="ink" small onPress={() => setMapChoice(festival ? 'street' : 'festival')} />
+          </View>
+        )}
         <View style={{ position: 'absolute', right: 10, bottom: 10, gap: 8 }}>
           <Button title="Everyone" kind="ink" small onPress={() => fitAll()} />
           {myLatLng && <Button title="Me" kind="ink" small onPress={() => focus(myLatLng)} />}
@@ -247,6 +305,8 @@ export default function CrewScreen() {
             ))}
         </Card>
 
+        <FestivalMapCard crewId={id} userId={userId} state={state} uri={festUri} error={festError} linedUp={!!F} onChanged={reload} />
+
         <Button
           title="Leave this crew"
           kind="danger"
@@ -275,6 +335,89 @@ export default function CrewScreen() {
 
       <MeetupDraft crewId={id} userId={userId} at={draft} onClose={() => setDraft(null)} onSaved={reload} />
     </SafeAreaView>
+  );
+}
+
+/** People on the festival map who are near enough to it to show (a quarter of its size around it). */
+function onPicture(pts: LatLng[], F: Fit, w: number, h: number): Point[] {
+  return pts
+    .map((p) => F.toPic(p.lat, p.lng))
+    .filter((q) => q.x > -0.25 * w && q.x < 1.25 * w && q.y > -0.25 * h && q.y < 1.25 * h);
+}
+
+/** A friend's pin, on either map: their colour and initial, first name, faded when old, ringed red for help. */
+function FriendPin({ m }: { m: Member }) {
+  const old = ageMin(m.position?.recorded_at) > STALE_MIN;
+  return (
+    <View style={{ alignItems: 'center', opacity: old ? 0.55 : 1 }}>
+      <Avatar name={m.name} color={m.color} size={34} ring={m.position?.status === 'help' ? C.red : undefined} />
+      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textShadowColor: '#000', textShadowRadius: 3, marginTop: 2 }}>{m.name.split(' ')[0]}</Text>
+    </View>
+  );
+}
+
+function MeetPin() {
+  return (
+    <View style={{ alignItems: 'center' }}>
+      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textShadowColor: '#000', textShadowRadius: 3 }}>Meet</Text>
+      <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: C.hot, borderWidth: 3, borderColor: '#fff' }} />
+      <View style={{ width: 3, height: 8, backgroundColor: '#fff' }} />
+    </View>
+  );
+}
+
+const meDot = { width: 18, height: 18, borderRadius: 9, backgroundColor: C.blue, borderWidth: 3, borderColor: '#fff' } as const;
+
+function FestivalMapCard({
+  crewId,
+  userId,
+  state,
+  uri,
+  error,
+  linedUp,
+  onChanged,
+}: {
+  crewId: string;
+  userId: string | null;
+  state: CrewState;
+  uri: string | null;
+  error: string | null;
+  linedUp: boolean;
+  onChanged: () => void;
+}) {
+  const m = state.map;
+  const open = () => router.push({ pathname: '/festival-map', params: { crew: crewId } });
+  if (!m) {
+    return (
+      <Card>
+        <H2>Festival map</H2>
+        <Muted>Add the festival’s own site map and line it up once. Then the whole crew sees each other on it.</Muted>
+        <Button title="Add festival map" small onPress={open} style={{ alignSelf: 'flex-start', marginTop: 10 }} />
+      </Card>
+    );
+  }
+  const by = state.members.find((x) => x.id === m.set_by);
+  const text =
+    error ??
+    (!uri
+      ? 'Getting the festival map…'
+      : !linedUp
+        ? 'This map’s spots don’t line up. Line it up again.'
+        : `Added by ${by?.id === userId ? 'you' : (by?.name ?? 'someone')} ${fmtAgo(m.updated_at)}, lined up with ${m.spots.length} spots. Switch between it and the street map on the map.`);
+  const remove = () =>
+    Alert.alert('Remove the festival map?', 'It goes for everyone in the crew, and the map goes back to the street map. You can add it again later.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => removeFestivalMap(m).then(onChanged, (e) => Alert.alert('Couldn’t remove it', friendly(e))) },
+    ]);
+  return (
+    <Card>
+      <H2>Festival map</H2>
+      <Muted>{text}</Muted>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+        <Button title="Line it up again" kind="ghost" small onPress={open} />
+        <Button title="Remove" kind="danger" small onPress={remove} />
+      </View>
+    </Card>
   );
 }
 

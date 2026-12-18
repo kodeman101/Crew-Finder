@@ -52,6 +52,18 @@ create table if not exists public.meetups (
   updated_at timestamptz not null default now()
 );
 
+-- One festival site map per crew: a picture in the festival-maps storage bucket, plus the matching
+-- spots that line it up with the real world. spots: [{ "x", "y" } on the picture in pixels, "lat", "lng"].
+create table if not exists public.festival_maps (
+  crew_id uuid primary key references public.crews (id) on delete cascade,
+  path text not null check (split_part(path, '/', 1) = crew_id::text),
+  width integer not null check (width between 1 and 4096),
+  height integer not null check (height between 1 and 4096),
+  spots jsonb not null check (jsonb_typeof(spots) = 'array' and jsonb_array_length(spots) between 2 and 6),
+  set_by uuid references auth.users (id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
 -- keep updated_at honest
 create or replace function public.touch_updated_at() returns trigger
 language plpgsql set search_path = '' as $$
@@ -66,6 +78,8 @@ drop trigger if exists touch_positions on public.positions;
 create trigger touch_positions before insert or update on public.positions for each row execute function public.touch_updated_at();
 drop trigger if exists touch_meetups on public.meetups;
 create trigger touch_meetups before insert or update on public.meetups for each row execute function public.touch_updated_at();
+drop trigger if exists touch_festival_maps on public.festival_maps;
+create trigger touch_festival_maps before insert or update on public.festival_maps for each row execute function public.touch_updated_at();
 
 -- ---------- helpers used by the privacy rules ----------
 create or replace function public.is_crew_member(p_crew uuid) returns boolean
@@ -86,18 +100,29 @@ language sql stable security definer set search_path = '' as $$
   );
 $$;
 
+-- For storage: a file's first folder is its crew's id. True if you're in that crew.
+create or replace function public.in_crew_folder(p_name text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.crew_members m
+    where m.crew_id::text = split_part(p_name, '/', 1) and m.user_id = auth.uid()
+  );
+$$;
+
 -- ---------- privacy rules (row level security) ----------
 alter table public.profiles enable row level security;
 alter table public.crews enable row level security;
 alter table public.crew_members enable row level security;
 alter table public.positions enable row level security;
 alter table public.meetups enable row level security;
+alter table public.festival_maps enable row level security;
 
 grant select, insert, update on public.profiles to authenticated;
 grant select, update on public.crews to authenticated;
 grant select, delete on public.crew_members to authenticated;
 grant select, insert, update on public.positions to authenticated;
 grant select, insert, update, delete on public.meetups to authenticated;
+grant select, insert, update, delete on public.festival_maps to authenticated;
 
 drop policy if exists "profiles: read own and crewmates" on public.profiles;
 create policy "profiles: read own and crewmates" on public.profiles
@@ -146,6 +171,41 @@ create policy "meetups: crew changes" on public.meetups
 drop policy if exists "meetups: crew clears" on public.meetups;
 create policy "meetups: crew clears" on public.meetups
   for delete to authenticated using (public.is_crew_member(crew_id));
+
+-- Anyone in the crew can add the festival map, line it up again or remove it.
+drop policy if exists "festival maps: crew reads" on public.festival_maps;
+create policy "festival maps: crew reads" on public.festival_maps
+  for select to authenticated using (public.is_crew_member(crew_id));
+drop policy if exists "festival maps: crew adds" on public.festival_maps;
+create policy "festival maps: crew adds" on public.festival_maps
+  for insert to authenticated with check (public.is_crew_member(crew_id) and set_by = auth.uid());
+drop policy if exists "festival maps: crew changes" on public.festival_maps;
+create policy "festival maps: crew changes" on public.festival_maps
+  for update to authenticated using (public.is_crew_member(crew_id))
+  with check (public.is_crew_member(crew_id) and set_by = auth.uid());
+drop policy if exists "festival maps: crew removes" on public.festival_maps;
+create policy "festival maps: crew removes" on public.festival_maps
+  for delete to authenticated using (public.is_crew_member(crew_id));
+
+-- ---------- festival map pictures (Supabase Storage) ----------
+-- A private bucket: pictures are only reachable through the app, by people in the crew.
+-- Files are named <crew id>/<random>.jpg. JPEG only, up to 5 MB (the app sends about 0.3 to 2 MB).
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('festival-maps', 'festival-maps', false, 5242880, array['image/jpeg'])
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "festival map files: crew reads" on storage.objects;
+create policy "festival map files: crew reads" on storage.objects
+  for select to authenticated using (bucket_id = 'festival-maps' and public.in_crew_folder(name));
+drop policy if exists "festival map files: crew uploads" on storage.objects;
+create policy "festival map files: crew uploads" on storage.objects
+  for insert to authenticated with check (bucket_id = 'festival-maps' and public.in_crew_folder(name));
+drop policy if exists "festival map files: crew removes" on storage.objects;
+create policy "festival map files: crew removes" on storage.objects
+  for delete to authenticated using (bucket_id = 'festival-maps' and public.in_crew_folder(name));
 
 -- ---------- actions the app calls ----------
 -- Create a crew with a fresh 6-character invite code (no 0/O or 1/I/L to avoid mix-ups).
@@ -218,7 +278,7 @@ grant execute on function public.forget_me() to authenticated;
 do $$
 declare t text;
 begin
-  foreach t in array array['positions', 'meetups', 'crew_members', 'profiles'] loop
+  foreach t in array array['positions', 'meetups', 'crew_members', 'profiles', 'festival_maps'] loop
     if not exists (
       select 1 from pg_publication_tables
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t

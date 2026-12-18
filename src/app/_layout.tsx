@@ -26,6 +26,7 @@ export default function RootLayout() {
         <Stack.Screen name="index" options={{ title: 'Crew Finder' }} />
         <Stack.Screen name="crew/[id]" options={{ title: '' }} />
         <Stack.Screen name="compass" options={{ title: 'Find', presentation: 'modal' }} />
+        <Stack.Screen name="festival-map" options={{ title: 'Festival map' }} />
       </Stack>
     </SessionProvider>
   );

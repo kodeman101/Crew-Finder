@@ -12,7 +12,8 @@ An iPhone and Android app for finding your friends at festivals and concerts. Ea
 - **Statuses.** All good, On the move, Heading to meet-up, Low battery or **Need help**. "Need help" puts a red banner and a vibration on everyone's phone.
 - **Meet-up point.** Long-press the map to drop it, choose a time ("in 30 min", "after this set") and add a note.
 - **Find compass.** A big arrow and distance point you to a friend or the meet-up. It doesn't need map tiles, so it still works when the map won't load in a crowd.
-- **Privacy.** Only people in your crews can see you. Turning sharing off hides your position straight away. "Delete my data" removes everything, including the offline copy on your phone. Leaving a crew removes that crew's copy.
+- **Festival map.** Add the festival's own site map from your photos and line it up with the real map once. Then everyone in the crew sees each other and the meet-up on it. Each phone keeps a copy, so it still works with no signal.
+- **Privacy.** Only people in your crews can see you. Turning sharing off hides your position straight away. "Delete my data" removes everything, including the offline copy on your phone. Leaving a crew removes that crew's copy. The festival map picture is kept in a private Supabase folder that only your crew can open.
 
 
 ## Screenshots
@@ -63,7 +64,7 @@ A demo with sample friends and a pretend festival map is at `/demo.html` on the 
 The app uses [Supabase](https://supabase.com) for sign-in, the database and live updates. The free plan is plenty for a group of friends.
 
 1. Sign up at supabase.com and create a **New project**. Pick the region closest to you, for example Sydney.
-2. Open **SQL Editor > New query**. Paste the whole of [`supabase/schema.sql`](supabase/schema.sql) and press **Run**. It creates the tables, privacy rules and invite codes, and it's safe to run again.
+2. Open **SQL Editor > New query**. Paste the whole of [`supabase/schema.sql`](supabase/schema.sql) and press **Run**. It creates the tables, privacy rules, invite codes and the private storage for festival map pictures, and it's safe to run again. **Already set up from an earlier version?** Run it again to add the festival map.
 3. Open **Authentication > Sign In / Providers** and switch on **Allow anonymous sign-ins**.
 4. Open **Project Settings > API Keys** (or press **Connect** on the project home page). Copy the **Project URL** and the **publishable key**.
 
@@ -84,7 +85,7 @@ npx expo start
 2. Scan the QR code shown in the terminal with your phone's camera.
 3. Enter your name, create a crew, and get a friend to join with the code.
 
-**Expo Go limit:** it only shares your location while the app is open on screen. That's fine for testing, but at a festival you want the full build below.
+**Expo Go limit:** it only shares your location while the app is open on screen. Everything else works, including the festival map. That's fine for testing, but at a festival you want the full build below.
 
 If Expo Go says the project's SDK isn't supported, run `npx expo install expo@latest --fix` and try again.
 
@@ -117,15 +118,20 @@ npx eas-cli@latest submit --platform ios
 
 Then open App Store Connect and go to **TestFlight**. Add friends as testers by email, and they install the app through Apple's TestFlight app. You can add up to 100 people with App Store Connect access straight away. People outside that need a quick Apple beta review, which usually takes about a day.
 
+**Built the app before the festival map was added?** Build it again and send friends the new version. Choosing a picture needs native code that an older build doesn't have, so an `eas update` alone isn't enough.
+
 When someone first turns on sharing, the phone asks for location permission. On iPhone, choose **Allow While Using App**. Crew Finder then asks to change it to **Always**, which is what keeps sharing going with the screen locked.
 
 ## 4. At the festival
 
 - **Before you go in.** Charge up, open the app, switch on **Share my location** and set a meet-up point.
+- **Festival map.** Add it while you still have good signal (see below), and get everyone to open the crew once so their phone downloads it.
 - **Saving battery.** Use **Battery saver** for long days and switch to **Live** when you're actually looking for each other.
 - **Finding someone.** If the map won't load, tap **Find** next to a friend and follow the arrow. Hold the phone flat, and if the arrow seems off, wave the phone in a figure 8 to recalibrate the compass.
 - **Old positions.** A pin that's 20+ minutes old means that person has no signal or has stopped sharing. Go to the meet-up point.
 - **No signal at all.** The app opens with the crew as you last saw it. The map says "No signal · saved copy from …" so you know how old it is. Tiles may not load, but the pins, the meet-up and the Find compass still work.
+
+**Adding the festival map:** On the crew screen, tap **Add festival map** and choose the festival's own site map from your photos (a screenshot from their website or app, or a straight-on photo of the printed map). Then match a few places on the picture with the real map, like the main stage and the entrance: tap the place on the picture, then tap it on the real map, or tap **I'm standing here** if you're on it. Two spots work for a map that's drawn to scale; three or more also fix a map that's squashed or stretched. The picture is laid over the real map so you can check it lines up, and you can drag any numbered spot to adjust it. Tap **Save for the crew** and everyone sees the festival map. **Street map** at the bottom of the map switches back, and long-press still sets the meet-up. Anyone in the crew can add it, line it up again or remove it. If you're setting it up before you go, the search box finds the festival's town or venue. Big photos are shrunk before uploading, so it uses little data. If the last person leaves a crew, its festival map is removed.
 
 ## How it works
 
@@ -136,16 +142,19 @@ phone GPS ──> app (throttle, save if offline) ──mobile data──> Supab
 - `src/lib/tracking.ts`: background location task, throttling, offline save-and-retry, and starting and stopping sharing
 - `src/lib/hooks.ts`: live crew data (realtime plus a 30-second refresh as a safety net), your on-screen position, and the compass heading
 - `src/lib/api.ts`: all database calls
-- `src/lib/cache.ts`: the offline copy on the phone (who you are, your crews, friends' last positions and the meet-up), so the app opens with no signal
+- `src/lib/cache.ts`: the offline copy on the phone (who you are, your crews, friends' last positions, the meet-up and the festival map's line-up), so the app opens with no signal
+- `src/lib/festmap.ts`: the maths that lines the festival map picture up with the real map (the same method as the website version)
+- `src/lib/pictures.ts`: choosing, shrinking, uploading and keeping a copy of the festival map picture
 - `src/app/index.tsx`: name and colour, your crews, create and join
 - `src/app/crew/[id].tsx`: map, sharing switch, status, meet-up, friend list
 - `src/app/compass.tsx`: the Find arrow
-- `supabase/schema.sql`: tables, privacy rules (row-level security), invite codes and account deletion
+- `src/app/festival-map.tsx`: adding and lining up the festival map
+- `src/components/PictureMap.tsx`: the festival map picture with pins, drag and pinch-to-zoom
+- `supabase/schema.sql`: tables, privacy rules (row-level security), invite codes, festival map picture storage and account deletion
 
-Checks: `npm run typecheck` and `npm test` (distance and direction maths, and the offline copy).
+Checks: `npm run typecheck` and `npm test` (distance and direction maths, the offline copy and the festival map line-up).
 
 ## Ideas for later
 
 - Push notifications when a friend taps "Need help", even if your app is closed (with `expo-notifications`)
-- An offline festival site map you download before the day (the website version has a festival map now; the phone app doesn't yet)
 - Bluetooth "nearby" detection for when there's no signal at all

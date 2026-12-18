@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { createCache } from './cache';
+import type { Spot } from './festmap';
+import { forgetPictures, removeMapsOnlyYouHave } from './pictures';
 import { supabase } from './supabase';
 import type { Status } from './theme';
 
@@ -31,8 +33,18 @@ export type Meetup = {
   set_by: string | null;
   updated_at: string;
 };
+/** The crew's festival site map: a picture in storage and the spots that line it up (see festmap.ts). */
+export type FestivalMap = {
+  crew_id: string;
+  path: string;
+  width: number;
+  height: number;
+  spots: Spot[];
+  set_by: string | null;
+  updated_at: string;
+};
 export type Member = Profile & { position: Position | null };
-export type CrewState = { crew: Crew; members: Member[]; meetup: Meetup | null };
+export type CrewState = { crew: Crew; members: Member[]; meetup: Meetup | null; map: FestivalMap | null };
 
 /** The server said this crew is gone or you're no longer in it (as opposed to "no signal"). */
 export class NotInCrewError extends Error {
@@ -96,15 +108,18 @@ export async function joinCrew(code: string): Promise<Crew> {
 }
 
 export async function leaveCrew(crewId: string, uid: string): Promise<void> {
+  await removeMapsOnlyYouHave(uid, crewId);
   check(await supabase.from('crew_members').delete().eq('crew_id', crewId).eq('user_id', uid));
   await cache.dropCrew(crewId);
+  forgetPictures(crewId);
 }
 
 export async function loadCrew(crewId: string): Promise<CrewState> {
-  const [crewRes, memRes, meetRes] = await Promise.all([
+  const [crewRes, memRes, meetRes, mapRes] = await Promise.all([
     supabase.from('crews').select('*').eq('id', crewId).maybeSingle(),
     supabase.from('crew_members').select('user_id').eq('crew_id', crewId),
     supabase.from('meetups').select('*').eq('crew_id', crewId).maybeSingle(),
+    supabase.from('festival_maps').select('*').eq('crew_id', crewId).maybeSingle(),
   ]);
   const crew = check(crewRes) as Crew | null;
   if (!crew) throw new NotInCrewError();
@@ -119,7 +134,12 @@ export async function loadCrew(crewId: string): Promise<CrewState> {
     ...(profiles.get(id) ?? { id, name: 'New member', color: 0 }),
     position: positions.get(id) ?? null,
   }));
-  return { crew, members, meetup: (check(meetRes) as Meetup | null) ?? null };
+  return {
+    crew,
+    members,
+    meetup: (check(meetRes) as Meetup | null) ?? null,
+    map: (check(mapRes) as FestivalMap | null) ?? null,
+  };
 }
 
 export async function setStatus(uid: string, status: Status, note: string): Promise<void> {
@@ -140,7 +160,10 @@ export async function clearMeetup(crewId: string): Promise<void> {
 
 /** Deletes the person's profile, position, memberships and sign-in, and the offline copy on this phone. */
 export async function forgetMe(): Promise<void> {
+  const { data } = await supabase.auth.getSession();
+  if (data.session) await removeMapsOnlyYouHave(data.session.user.id);
   check(await supabase.rpc('forget_me'));
   await cache.clear();
+  forgetPictures();
   await supabase.auth.signOut({ scope: 'local' });
 }

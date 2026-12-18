@@ -1,4 +1,6 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
+import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { cache, friendly, loadCrew, NotInCrewError, type CrewState } from './api';
@@ -66,6 +68,7 @@ export function useCrew(crewId: string) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, soon)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'meetups', filter: `crew_id=eq.${crewId}` }, soon)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'crew_members', filter: `crew_id=eq.${crewId}` }, soon)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'festival_maps', filter: `crew_id=eq.${crewId}` }, soon)
       .subscribe();
     const poll = setInterval(reload, 30_000);
     const sub = AppState.addEventListener('change', (s) => {
@@ -146,6 +149,30 @@ export function useHeading() {
     };
   }, []);
   return { heading, accuracy };
+}
+
+const K_MAPVIEW = 'crew:mapview';
+export type MapChoice = 'festival' | 'street';
+
+/** Remembers whether to show the festival map or the street map. */
+export async function setMapChoice(v: MapChoice): Promise<void> {
+  await AsyncStorage.setItem(K_MAPVIEW, v).catch(() => {});
+}
+
+/** Festival map or street map, as last chosen on this phone. Festival map when there is one, unless switched off. */
+export function useMapChoice(): [MapChoice, (v: MapChoice) => void] {
+  const [choice, setChoice] = useState<MapChoice>('festival');
+  // Read again whenever the screen comes back, e.g. after saving a festival map.
+  useFocusEffect(
+    useCallback(() => {
+      AsyncStorage.getItem(K_MAPVIEW).then((v) => setChoice(v === 'street' ? 'street' : 'festival'), () => {});
+    }, []),
+  );
+  const set = useCallback((v: MapChoice) => {
+    setChoice(v);
+    setMapChoice(v);
+  }, []);
+  return [choice, set];
 }
 
 /** Re-renders every `ms` so "3 min ago" labels stay right. */

@@ -45,6 +45,15 @@ const config: ExpoConfig = {
         isAndroidForegroundServiceEnabled: true,
       },
     ],
+    [
+      'expo-image-picker',
+      {
+        // Only for choosing the festival's site map. No camera or microphone, so those aren't asked for.
+        photosPermission: 'Crew Finder opens your photos so you can choose the festival’s site map.',
+        cameraPermission: false,
+        microphonePermission: false,
+      },
+    ],
     ...(mapsKey ? [['react-native-maps', { androidGoogleMapsApiKey: mapsKey }] as [string, object]] : []),
   ],
 };
