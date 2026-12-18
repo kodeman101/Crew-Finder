@@ -33,7 +33,7 @@ const where = (m: Member): LatLng | null =>
 export default function CrewScreen() {
   const { id, invite } = useLocalSearchParams<{ id: string; invite?: string }>();
   const { userId, profile } = useSession();
-  const { state, error, syncedAt, reload } = useCrew(id);
+  const { state, error, syncedAt, saved, reload } = useCrew(id);
   const { pos: myPos, denied } = useMyLocation();
   const { height } = useWindowDimensions();
   const map = useRef<MapView>(null);
@@ -117,6 +117,7 @@ export default function CrewScreen() {
   }
 
   const stale = Date.now() - syncedAt > 90_000;
+  const lastUpdate = fmtAgo(new Date(syncedAt || Date.now()).toISOString());
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={['bottom']}>
@@ -195,7 +196,9 @@ export default function CrewScreen() {
         </View>
         {stale && (
           <View style={{ position: 'absolute', left: 10, top: 10, backgroundColor: C.card, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 }}>
-            <Text style={{ color: C.ink, fontSize: 13, fontWeight: '600' }}>Weak signal · last update {fmtAgo(new Date(syncedAt || Date.now()).toISOString())}</Text>
+            <Text style={{ color: C.ink, fontSize: 13, fontWeight: '600' }}>
+              {saved ? `${error ? 'No signal' : 'Updating…'} · saved copy from ${lastUpdate}` : `Weak signal · last update ${lastUpdate}`}
+            </Text>
           </View>
         )}
       </View>

@@ -1,5 +1,11 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
+import { createCache } from './cache';
 import { supabase } from './supabase';
 import type { Status } from './theme';
+
+/** The offline copy of what the app last saw (see cache.ts). */
+export const cache = createCache(AsyncStorage);
 
 export type Profile = { id: string; name: string; color: number };
 export type Crew = { id: string; name: string; code: string; created_by: string | null; created_at: string };
@@ -28,10 +34,24 @@ export type Meetup = {
 export type Member = Profile & { position: Position | null };
 export type CrewState = { crew: Crew; members: Member[]; meetup: Meetup | null };
 
+/** The server said this crew is gone or you're no longer in it (as opposed to "no signal"). */
+export class NotInCrewError extends Error {
+  constructor() {
+    super('You are no longer in this crew.');
+  }
+}
+
+/** True when the server couldn't be reached: no signal, a jammed network or Supabase briefly down. */
+export function isOffline(e: unknown): boolean {
+  if (isAuthRetryableFetchError(e)) return true;
+  const m = (e as { message?: string })?.message ?? String(e);
+  return /network|fetch|timed? ?out|offline/i.test(m);
+}
+
 /** Turns a Supabase error into a sentence a person can act on. */
 export function friendly(e: unknown): string {
   const m = (e as { message?: string })?.message ?? String(e);
-  if (/network|fetch|timed? ?out|offline/i.test(m)) return 'No connection right now. It will catch up when you have signal.';
+  if (isOffline(e)) return 'No connection right now. It will catch up when you have signal.';
   if (/anonymous.*disabled|signups not allowed/i.test(m)) return 'Anonymous sign-ins are switched off in Supabase. Turn them on under Authentication > Sign In / Providers.';
   return m;
 }
@@ -43,8 +63,11 @@ function check<T>(res: { data: T; error: unknown }): T {
 
 /** Signs in quietly (no email or password) the first time, then reuses that sign-in. */
 export async function ensureSession(): Promise<string> {
-  const { data } = await supabase.auth.getSession();
+  const { data, error } = await supabase.auth.getSession();
   if (data.session) return data.session.user.id;
+  // With no signal, an expired sign-in can't be refreshed, but it's still saved on the phone.
+  // Stop here: signing in again would make a brand-new account and lose your crews.
+  if (error && isAuthRetryableFetchError(error)) throw error;
   const res = await supabase.auth.signInAnonymously();
   if (res.error || !res.data.user) throw res.error ?? new Error('Could not sign in');
   return res.data.user.id;
@@ -74,6 +97,7 @@ export async function joinCrew(code: string): Promise<Crew> {
 
 export async function leaveCrew(crewId: string, uid: string): Promise<void> {
   check(await supabase.from('crew_members').delete().eq('crew_id', crewId).eq('user_id', uid));
+  await cache.dropCrew(crewId);
 }
 
 export async function loadCrew(crewId: string): Promise<CrewState> {
@@ -83,7 +107,7 @@ export async function loadCrew(crewId: string): Promise<CrewState> {
     supabase.from('meetups').select('*').eq('crew_id', crewId).maybeSingle(),
   ]);
   const crew = check(crewRes) as Crew | null;
-  if (!crew) throw new Error('You are no longer in this crew.');
+  if (!crew) throw new NotInCrewError();
   const ids = (check(memRes) as { user_id: string }[]).map((m) => m.user_id);
   const [profRes, posRes] = await Promise.all([
     supabase.from('profiles').select('id,name,color').in('id', ids),
@@ -114,8 +138,9 @@ export async function clearMeetup(crewId: string): Promise<void> {
   check(await supabase.from('meetups').delete().eq('crew_id', crewId));
 }
 
-/** Deletes the person's profile, position, memberships and sign-in. */
+/** Deletes the person's profile, position, memberships and sign-in, and the offline copy on this phone. */
 export async function forgetMe(): Promise<void> {
   check(await supabase.rpc('forget_me'));
+  await cache.clear();
   await supabase.auth.signOut({ scope: 'local' });
 }

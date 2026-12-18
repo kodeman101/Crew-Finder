@@ -8,10 +8,11 @@ An iPhone and Android app for finding your friends at festivals and concerts. Ea
 - **Live map.** Friends' pins show how far away and in which direction they are, their battery level and when their position was last updated. Old pins fade.
 - **Background sharing.** Your location keeps updating with the screen locked. There's a **Live** mode (about every 15 to 30 seconds while you move) and a **Battery saver** mode (every few minutes).
 - **Bad-signal proof.** GPS works without signal. When the network is jammed, your newest position is saved on the phone and sent as soon as a bar of signal comes back. Uploads are throttled to save data and battery.
+- **Works offline.** The phone keeps a copy of your crews, your friends' last positions and the meet-up point. If you open the app with no signal, you still see them, and the Find compass still points the way. It catches up as soon as you have signal.
 - **Statuses.** All good, On the move, Heading to meet-up, Low battery or **Need help**. "Need help" puts a red banner and a vibration on everyone's phone.
 - **Meet-up point.** Long-press the map to drop it, choose a time ("in 30 min", "after this set") and add a note.
 - **Find compass.** A big arrow and distance point you to a friend or the meet-up. It doesn't need map tiles, so it still works when the map won't load in a crowd.
-- **Privacy.** Only people in your crews can see you. Turning sharing off hides your position straight away. "Delete my data" removes everything.
+- **Privacy.** Only people in your crews can see you. Turning sharing off hides your position straight away. "Delete my data" removes everything, including the offline copy on your phone. Leaving a crew removes that crew's copy.
 
 
 ## Screenshots
@@ -124,22 +125,24 @@ When someone first turns on sharing, the phone asks for location permission. On 
 - **Saving battery.** Use **Battery saver** for long days and switch to **Live** when you're actually looking for each other.
 - **Finding someone.** If the map won't load, tap **Find** next to a friend and follow the arrow. Hold the phone flat, and if the arrow seems off, wave the phone in a figure 8 to recalibrate the compass.
 - **Old positions.** A pin that's 20+ minutes old means that person has no signal or has stopped sharing. Go to the meet-up point.
+- **No signal at all.** The app opens with the crew as you last saw it. The map says "No signal · saved copy from …" so you know how old it is. Tiles may not load, but the pins, the meet-up and the Find compass still work.
 
 ## How it works
 
 ```
-phone GPS ──> app (throttle, save if offline) ──mobile data──> Supabase ──live updates──> friends' apps
+phone GPS ──> app (throttle, save if offline) ──mobile data──> Supabase ──live updates──> friends' apps (keep a copy for no signal)
 ```
 
 - `src/lib/tracking.ts`: background location task, throttling, offline save-and-retry, and starting and stopping sharing
 - `src/lib/hooks.ts`: live crew data (realtime plus a 30-second refresh as a safety net), your on-screen position, and the compass heading
 - `src/lib/api.ts`: all database calls
+- `src/lib/cache.ts`: the offline copy on the phone (who you are, your crews, friends' last positions and the meet-up), so the app opens with no signal
 - `src/app/index.tsx`: name and colour, your crews, create and join
 - `src/app/crew/[id].tsx`: map, sharing switch, status, meet-up, friend list
 - `src/app/compass.tsx`: the Find arrow
 - `supabase/schema.sql`: tables, privacy rules (row-level security), invite codes and account deletion
 
-Checks: `npm run typecheck` and `npm test` (distance and direction maths).
+Checks: `npm run typecheck` and `npm test` (distance and direction maths, and the offline copy).
 
 ## Ideas for later
 

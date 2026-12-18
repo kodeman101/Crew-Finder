@@ -1,9 +1,10 @@
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, Button, Card, Field, H2, Muted, s } from '../components/ui';
-import { createCrew, forgetMe, friendly, joinCrew, listCrews, saveProfile, type Crew } from '../lib/api';
+import { cache, createCrew, forgetMe, friendly, isOffline, joinCrew, listCrews, saveProfile, type Crew } from '../lib/api';
+import { fmtAgo } from '../lib/geo';
 import { useSession } from '../lib/session';
 import { configured } from '../lib/supabase';
 import { C, PIN_COLORS } from '../lib/theme';
@@ -44,7 +45,8 @@ export default function Home() {
     );
   }
   if (!profile) return <Onboarding userId={userId} />;
-  return <Crews userId={userId} />;
+  // Keyed so a changed sign-in (rare: the old one ran out) starts a fresh list.
+  return <Crews key={userId} userId={userId} />;
 }
 
 function Screen({ children }: { children: React.ReactNode }) {
@@ -116,6 +118,9 @@ function Onboarding({ userId, editing, onDone }: { userId: string; editing?: boo
 function Crews({ userId }: { userId: string }) {
   const { profile, setProfile } = useSession();
   const [crews, setCrews] = useState<Crew[] | null>(null);
+  const [savedAt, setSavedAt] = useState<number | null>(null); // set while the list is the offline copy
+  const [offline, setOffline] = useState(false);
+  const answered = useRef(false);
   const [newName, setNewName] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState<'' | 'create' | 'join'>('');
@@ -123,9 +128,23 @@ function Crews({ userId }: { userId: string }) {
   const [editing, setEditing] = useState(false);
 
   const load = useCallback(() => {
+    // The saved list shows straight away, and it's all there is with no signal.
+    if (!answered.current) {
+      cache.loadCrews().then((copy) => {
+        if (!copy || answered.current) return;
+        setCrews(copy.data);
+        setSavedAt(copy.savedAt);
+      });
+    }
     listCrews()
-      .then(setCrews)
-      .catch((e) => setMsg(friendly(e)));
+      .then((list) => {
+        answered.current = true;
+        setCrews(list);
+        setSavedAt(null);
+        setOffline(false);
+        cache.saveCrews(list);
+      })
+      .catch((e) => (isOffline(e) ? setOffline(true) : setMsg(friendly(e))));
   }, []);
   useFocusEffect(load);
 
@@ -196,8 +215,17 @@ function Crews({ userId }: { userId: string }) {
 
       <Card>
         <H2>Your crews</H2>
+        {offline && (
+          <Muted style={{ marginBottom: 6 }}>
+            {crews === null
+              ? 'No connection right now. Your crews will show when you have signal.'
+              : savedAt
+                ? `No signal. This is your saved list from ${fmtAgo(new Date(savedAt).toISOString())}.`
+                : 'No signal right now. This list may be out of date.'}
+          </Muted>
+        )}
         {crews === null ? (
-          <ActivityIndicator color={C.hot} />
+          !offline && <ActivityIndicator color={C.hot} />
         ) : crews.length === 0 ? (
           <Muted>You’re not in a crew yet. Start one and send the code to your friends, or join theirs.</Muted>
         ) : (

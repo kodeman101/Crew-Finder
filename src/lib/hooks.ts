@@ -1,27 +1,43 @@
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { friendly, loadCrew, type CrewState } from './api';
+import { cache, friendly, loadCrew, NotInCrewError, type CrewState } from './api';
 import type { LatLng } from './geo';
 import { supabase } from './supabase';
 import { flush, isSharing, report } from './tracking';
 
-/** Crew members, positions and meet-up, kept live with realtime updates plus a 30 s refresh as a safety net. */
+/**
+ * Crew members, positions and meet-up, kept live with realtime updates plus a 30 s refresh as a safety net.
+ * The offline copy shows first, so the screen opens straight away and still works with no signal.
+ * `saved` is true while that copy is on screen and the server hasn't answered yet.
+ */
 export function useCrew(crewId: string) {
   const [state, setState] = useState<CrewState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [syncedAt, setSyncedAt] = useState(0);
+  const [saved, setSaved] = useState(false);
   const busy = useRef(false);
+  const answered = useRef(false);
 
   const reload = useCallback(async () => {
     if (busy.current) return;
     busy.current = true;
     try {
       const s = await loadCrew(crewId);
+      answered.current = true;
       setState(s);
+      setSaved(false);
       setError(null);
       setSyncedAt(Date.now());
+      cache.saveCrew(s);
     } catch (e) {
+      if (e instanceof NotInCrewError) {
+        // Don't keep showing a copy of a crew you've left.
+        answered.current = true;
+        setState(null);
+        setSaved(false);
+        cache.dropCrew(crewId);
+      }
       setError(friendly(e));
     } finally {
       busy.current = false;
@@ -29,6 +45,14 @@ export function useCrew(crewId: string) {
   }, [crewId]);
 
   useEffect(() => {
+    let live = true;
+    answered.current = false;
+    cache.loadCrew(crewId).then((copy) => {
+      if (!live || !copy || answered.current) return;
+      setState(copy.data);
+      setSyncedAt(copy.savedAt);
+      setSaved(true);
+    });
     reload();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const soon = () => {
@@ -48,6 +72,7 @@ export function useCrew(crewId: string) {
       if (s === 'active') reload();
     });
     return () => {
+      live = false;
       clearTimeout(timer);
       clearInterval(poll);
       sub.remove();
@@ -55,7 +80,7 @@ export function useCrew(crewId: string) {
     };
   }, [crewId, reload]);
 
-  return { state, error, syncedAt, reload };
+  return { state, error, syncedAt, saved, reload };
 }
 
 /**

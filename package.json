@@ -31,7 +31,7 @@
     "ios": "expo start --ios",
     "android": "expo start --android",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types src/lib/geo.test.ts"
+    "test": "node --test --experimental-strip-types src/lib/geo.test.ts src/lib/cache.test.ts"
   },
   "private": true
 }
