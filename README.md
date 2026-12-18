@@ -24,20 +24,26 @@ Mock-ups of the main screens (sample names, stand-in map).
 
 ---
 
-## Web version on Netlify (quickest way to try it)
+## Web version on Netlify (no Supabase needed)
 
-The `web/` folder is a website version of Crew Finder that uses the same Supabase backend, so the web and phone apps share the same crews. Anyone can open it in Safari or Chrome with nothing to install. It shares your location **only while the page is open and the screen is on**. Use the phone app for sharing from your pocket.
+The `web/` folder is a website version of Crew Finder that runs entirely on Netlify: the page, one small server function (`web/netlify/functions/api.mjs`) and Netlify's built-in storage (Netlify Blobs). There are no accounts, keys or settings to fill in. Anyone can open it in Safari or Chrome with nothing to install.
 
-1. Do step 1 below (Supabase) if you haven't already.
-2. Go to [app.netlify.com](https://app.netlify.com), sign up with GitHub and choose **Add new project → Import an existing project → GitHub**, then pick **crew-finder**. Netlify reads the settings from `netlify.toml`, so leave the build settings as they are.
-3. Before deploying (or later in **Project configuration → Environment variables**), add two variables:
-   - `SUPABASE_URL`: your Supabase Project URL
-   - `SUPABASE_PUBLISHABLE_KEY`: your Supabase publishable key (never the secret key)
-4. Click **Deploy**. You get a link like `https://crew-finder-abc123.netlify.app`. Open it on your phone, tap **Share → Add to Home Screen**, and send the link to your crew.
+It shares your location **only while the page is open and the screen is on**, and friends' pins refresh about every 8 seconds. Web crews are separate from the phone app's Supabase crews.
 
-If you skip the variables, the page asks for the URL and key the first time it opens (saved on that phone only).
+**Put it online (works from a phone):**
 
-**Tips:** In **Your crew**, turn on **Share my location**, allow location when asked, and keep the page open in front. Invite links (`#join=CODE`) open the site and join the crew in one tap.
+1. Go to [app.netlify.com](https://app.netlify.com) and sign up with GitHub.
+2. Choose **Add new project → Import an existing project → GitHub**, then pick **crew-finder**.
+3. Leave every setting as it is (Netlify reads `netlify.toml`) and tap **Deploy**.
+4. Open the link it gives you, like `https://crew-finder-abc123.netlify.app`. In Safari, tap **Share → Add to Home Screen**.
+
+Each time you push changes to GitHub, Netlify updates the site by itself. Netlify Drop (drag and drop) won't work for this version, because drag-and-drop deploys don't include the server function.
+
+**Using it:** Pick a name, start a crew and tap **Send invite**. Friends open the link, pick a name and they're in. Turn on **Share my location**, allow location when asked, and keep the page open in front.
+
+**How it keeps things private:** Each browser makes a random id and secret key, stored on that phone. Only members of a crew can see that crew, and only you can change your own location. Clearing the browser's data means starting again with a new name.
+
+**Try it on your computer:** `npm i -g netlify-cli`, then run `netlify dev` in the repo folder.
 
 ## 1. Set up the free backend (about 10 minutes)
 

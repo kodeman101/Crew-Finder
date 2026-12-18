@@ -1,14 +1,24 @@
-// Crew Finder for the web: same Supabase backend as the phone app.
+// Crew Finder website. Runs entirely on Netlify: this page plus one function at /api (data in Netlify Blobs).
 // Browsers only share GPS while the page is open, so this is the "no install" version.
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
 
-/* ---------------- config ---------------- */
-const cfg = window.CREW_CONFIG || {};
-const stored = (() => { try { return JSON.parse(localStorage.getItem('crew:cfg') || '{}'); } catch { return {}; } })();
-const SB_URL = cfg.url || stored.url || '';
-const SB_KEY = cfg.key || stored.key || '';
-const configured = /^https:\/\//.test(SB_URL) && SB_KEY.length > 10;
-const sb = configured ? createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } }) : null;
+/* ---------------- identity & api ---------------- */
+// Each browser gets a random id and secret token. No accounts.
+const ME = (() => {
+  try { const m = JSON.parse(localStorage.getItem('crew:me') || 'null'); if (m?.id && m?.token) return m; } catch {}
+  const hex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const id = crypto.randomUUID ? crypto.randomUUID() : `${hex(4)}-${hex(2)}-4${hex(2).slice(1)}-a${hex(2).slice(1)}-${hex(6)}`;
+  const m = { id, token: hex(24) };
+  localStorage.setItem('crew:me', JSON.stringify(m));
+  return m;
+})();
+async function api(op, body = {}) {
+  let r;
+  try { r = await fetch('/api', { method: 'POST', headers: { 'content-type': 'application/json', 'x-uid': ME.id, 'x-token': ME.token }, body: JSON.stringify({ op, ...body }) }); }
+  catch { throw new Error('network'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || (r.status === 404 ? 'The Crew Finder server wasn’t found. Deploy the site from GitHub so the /api function is included.' : `Server error ${r.status}`));
+  return data;
+}
 
 /* ---------------- constants & helpers ---------------- */
 const PIN = ['#FF4F2E', '#3B82F6', '#8B5CF6', '#10B981', '#C98A12', '#EC4899', '#0891B2', '#A16207'];
@@ -51,7 +61,6 @@ function until(iso) {
 function friendly(e) {
   const m = e?.message || String(e);
   if (/fetch|network|offline|timed? ?out/i.test(m)) return 'No connection right now. It will catch up when you have signal.';
-  if (/anonymous.*disabled|signups not allowed/i.test(m)) return 'Anonymous sign-ins are off in Supabase (Authentication > Sign In / Providers).';
   return m;
 }
 const av = (name, color, size = 36, ring) =>
@@ -59,33 +68,13 @@ const av = (name, color, size = 36, ring) =>
 const tag = (k) => `<span class="tag" style="background:${st(k)[1]}">${esc(st(k)[0])}</span>`;
 let toastT;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (el.hidden = true), 3500); }
-const chk = ({ data, error }) => { if (error) throw error; return data; };
 
 /* ---------------- state ---------------- */
-const S = { uid: null, profile: null, crew: null, view: null, myPos: null, heading: null, watch: null, timers: [], channel: null, map: null, layers: null, fitted: false, wake: null, pickMeet: false, geoDenied: false };
+const S = { uid: null, profile: null, crew: null, view: null, myPos: null, heading: null, watch: null, timers: [], map: null, layers: null, fitted: false, wake: null, pickMeet: false, geoDenied: false };
 const sharing = () => localStorage.getItem('crew:sharing') === '1';
 
 /* ---------------- data ---------------- */
-async function ensureSession() {
-  const { data } = await sb.auth.getSession();
-  if (data.session) return data.session.user.id;
-  const r = await sb.auth.signInAnonymously();
-  if (r.error) throw r.error;
-  return r.data.user.id;
-}
-async function loadCrew(id) {
-  const [c, m, mt] = await Promise.all([
-    sb.from('crews').select('*').eq('id', id).maybeSingle(),
-    sb.from('crew_members').select('user_id').eq('crew_id', id),
-    sb.from('meetups').select('*').eq('crew_id', id).maybeSingle(),
-  ]);
-  const crew = chk(c);
-  if (!crew) throw new Error('You are no longer in this crew.');
-  const ids = chk(m).map((x) => x.user_id);
-  const [p, pos] = await Promise.all([sb.from('profiles').select('id,name,color').in('id', ids), sb.from('positions').select('*').in('user_id', ids)]);
-  const profs = new Map(chk(p).map((x) => [x.id, x])), poss = new Map(chk(pos).map((x) => [x.user_id, x]));
-  return { crew, meetup: chk(mt), members: ids.map((i) => ({ ...(profs.get(i) || { id: i, name: 'New member', color: 0 }), position: poss.get(i) || null })) };
-}
+const loadCrew = (code) => api('crew', { code });
 const where = (m) => (m.position?.sharing && m.position.lat != null && m.position.lng != null ? { lat: m.position.lat, lng: m.position.lng } : null);
 
 /* ---------------- location sharing ---------------- */
@@ -111,8 +100,7 @@ async function doFlush() {
   const f = JSON.parse(raw);
   let battery = null;
   try { const b = await navigator.getBattery?.(); if (b) battery = Math.round(b.level * 100); } catch {}
-  const { error } = await sb.from('positions').upsert({ user_id: S.uid, lat: f.lat, lng: f.lng, accuracy: f.acc, battery, sharing: true, recorded_at: new Date(f.t).toISOString() });
-  if (error) return false;
+  try { await api('pos', { pos: { lat: f.lat, lng: f.lng, accuracy: f.acc, battery, sharing: true, recorded_at: new Date(f.t).toISOString() } }); } catch { return false; }
   if (localStorage.getItem('crew:pending') === raw) localStorage.removeItem('crew:pending');
   return true;
 }
@@ -138,7 +126,7 @@ async function setSharing(on) {
     localStorage.setItem('crew:sharing', '0');
     localStorage.removeItem('crew:pending'); localStorage.removeItem('crew:last'); lastSent = null;
     keepAwake(false);
-    try { await sb.from('positions').upsert({ user_id: S.uid, sharing: false, lat: null, lng: null, accuracy: null, recorded_at: null }); } catch {}
+    try { await api('pos', { pos: { sharing: false, lat: null, lng: null, accuracy: null, recorded_at: null } }); } catch {}
   }
   refresh();
 }
@@ -151,7 +139,7 @@ async function keepAwake(on) {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (sharing()) keepAwake(true); flush(); refresh(); } });
 
 /* ---------------- routing ---------------- */
-function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+function go(hash) { if ((location.hash || '#') === hash) route(); else location.hash = hash; }
 addEventListener('hashchange', route);
 function header(title, back, act) {
   $('#title').textContent = title;
@@ -160,8 +148,7 @@ function header(title, back, act) {
 }
 function teardown() {
   S.timers.forEach(clearInterval); S.timers = [];
-  if (S.channel) { sb.removeChannel(S.channel); S.channel = null; }
-  if (S.map) { S.map.remove(); S.map = null; S.layers = null; }
+  if (S.map) { const old = S.map; try { old.stop(); old.off(); } catch {} setTimeout(() => { try { old.remove(); } catch {} }, 400); S.map = null; S.layers = null; }
   window.removeEventListener('deviceorientationabsolute', onOrient); window.removeEventListener('deviceorientation', onOrient);
   S.crew = null; S.fitted = false; S.pickMeet = false;
 }
@@ -172,9 +159,8 @@ async function route() {
   teardown();
   onPos = () => {}; refresh = () => {};
   const app = $('#app');
-  if (!configured) return setupView(app);
   if (!S.uid) {
-    try { S.uid = await ensureSession(); S.profile = chk(await sb.from('profiles').select('id,name,color').eq('id', S.uid).maybeSingle()); }
+    try { const r = await api('me'); S.uid = ME.id; S.profile = r.profile; }
     catch (e) { header('Crew Finder'); app.innerHTML = `<div class="card"><h2>Can’t connect</h2><p class="mu">${esc(friendly(e))}</p><button class="btn full" id="retry">Try again</button></div>`; $('#retry').onclick = route; return; }
   }
   if (sharing()) { startWatch(); flush(); }
@@ -183,29 +169,14 @@ async function route() {
   if (join) sessionStorage.setItem('crew:join', join[1].toUpperCase());
   if (!S.profile) return profileView(app);
   const pending = sessionStorage.getItem('crew:join');
-  if (pending) { sessionStorage.removeItem('crew:join'); try { const c = chk(await sb.rpc('join_crew', { p_code: pending })); return go(`#crew/${c.id}`); } catch (e) { toast(friendly(e)); } }
+  if (pending) { sessionStorage.removeItem('crew:join'); try { const c = await api('join', { code: pending }); return go(`#crew/${c.id}`); } catch (e) { toast(friendly(e)); } }
   let m;
-  if ((m = h.match(/^crew\/([0-9a-f-]{36})$/))) return crewView(app, m[1]);
-  if ((m = h.match(/^find\/([0-9a-f-]{36})\/([0-9a-f-]{36}|meetup)$/))) return findView(app, m[1], m[2]);
+  if ((m = h.match(/^crew\/([A-Z0-9]{6,8})$/))) return crewView(app, m[1]);
+  if ((m = h.match(/^find\/([A-Z0-9]{6,8})\/([0-9a-f-]{36}|meetup)$/))) return findView(app, m[1], m[2]);
   homeView(app);
 }
 
 /* ---------------- views ---------------- */
-function setupView(app) {
-  header('Set up Crew Finder');
-  app.innerHTML = `<div class="card"><h2>Connect to Supabase</h2><p class="mu">Paste your Supabase Project URL and publishable key. On Netlify you can set them once for everyone instead (see the README).</p>
-  <label for="u">Project URL</label><input id="u" placeholder="https://abcd1234.supabase.co" autocomplete="off">
-  <label for="k">Publishable key</label><input id="k" placeholder="sb_publishable_…" autocomplete="off">
-  <button class="btn full" id="save">Save</button><p class="err" id="e"></p></div>`;
-  $('#save').onclick = () => {
-    const url = $('#u').value.trim().replace(/\/+$/, ''), key = $('#k').value.trim();
-    if (!/^https:\/\/.+/.test(url) || key.length < 10) return ($('#e').textContent = 'Check both values and try again.');
-    if (/service_role|sb_secret_/.test(key)) return ($('#e').textContent = 'That’s a secret key. Use the publishable one.');
-    localStorage.setItem('crew:cfg', JSON.stringify({ url, key }));
-    location.reload();
-  };
-}
-
 function profileView(app, editing) {
   header(editing ? 'Your pin' : 'Crew Finder', editing ? () => go('#') : null);
   let color = S.profile?.color ?? Math.floor(Math.random() * PIN.length);
@@ -224,7 +195,7 @@ function profileView(app, editing) {
   $('#save').onclick = async () => {
     const name = $('#n').value.trim();
     if (!name) return ($('#e').textContent = 'Add the name your friends know you by.');
-    try { S.profile = chk(await sb.from('profiles').upsert({ id: S.uid, name, color }).select('id,name,color').single()); go('#'); }
+    try { S.profile = await api('profile', { name, color }); go('#'); }
     catch (e) { $('#e').textContent = friendly(e); }
   };
 }
@@ -241,21 +212,21 @@ async function homeView(app) {
   $('#me').onclick = () => profileView(app, true);
   const err = (e) => ($('#e').textContent = friendly(e));
   try {
-    const crews = chk(await sb.from('crews').select('*').order('created_at', { ascending: false }));
-    $('#crews').innerHTML = crews.length ? crews.map((c) => `<button class="li" data-id="${esc(c.id)}"><span><b>${esc(c.name)}</b><small>Invite code ${esc(c.code)}</small></span></button>`).join('')
+    const { crews } = await api('me');
+    $('#crews').innerHTML = crews.length ? crews.map((c) => `<button class="li" data-id="${esc(c.id)}"><span><b>${esc(c.name)}</b><small>Invite code ${esc(c.code)} · ${c.count} ${c.count === 1 ? 'person' : 'people'}</small></span></button>`).join('')
       : '<p class="mu">You’re not in a crew yet. Start one and send the code to your friends, or join theirs.</p>';
     $('#crews').onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) go(`#crew/${b.dataset.id}`); };
   } catch (e) { err(e); }
   $('#create').onclick = async () => {
     const n = $('#cn').value.trim(); if (!n) return ($('#e').textContent = 'Give your crew a name, like the festival you’re going to.');
-    try { const c = chk(await sb.rpc('create_crew', { p_name: n })); sessionStorage.setItem('crew:new', c.id); go(`#crew/${c.id}`); } catch (e) { err(e); }
+    try { const c = await api('create', { name: n }); sessionStorage.setItem('crew:new', c.id); go(`#crew/${c.id}`); } catch (e) { err(e); }
   };
   $('#join').onclick = async () => {
     const code = $('#code').value.replace(/[^a-z0-9]/gi, ''); if (code.length < 6) return ($('#e').textContent = 'Invite codes are 6 letters and numbers.');
-    try { const c = chk(await sb.rpc('join_crew', { p_code: code })); go(`#crew/${c.id}`); } catch (e) { err(e); }
+    try { const c = await api('join', { code }); go(`#crew/${c.id}`); } catch (e) { err(e); }
   };
   $('#forget').onclick = () => confirmSheet('Delete everything about you?', 'This removes your name, location and crews from Crew Finder. It can’t be undone.', 'Delete', async () => {
-    try { await setSharing(false); chk(await sb.rpc('forget_me')); await sb.auth.signOut({ scope: 'local' }); S.uid = null; S.profile = null; toast('Your data has been deleted.'); route(); } catch (e) { err(e); }
+    try { await setSharing(false); await api('forget'); localStorage.removeItem('crew:me'); localStorage.removeItem('crew:sharing'); location.hash = ''; location.reload(); } catch (e) { err(e); }
   });
 }
 
@@ -335,9 +306,9 @@ async function crewView(app, id) {
     // events
     $('#inv') && ($('#inv').onclick = () => { sessionStorage.removeItem('crew:new'); invite(); });
     $('#share').onchange = (e) => setSharing(e.target.checked);
-    $('#sts').onclick = async (e) => { const b = e.target.closest('[data-st]'); if (!b) return; try { chk(await sb.from('positions').upsert({ user_id: S.uid, status: b.dataset.st, note: $('#note').value.trim() || null })); statusDraft = null; if (b.dataset.st === 'help') navigator.vibrate?.(200); load(); } catch (er) { toast(friendly(er)); } };
+    $('#sts').onclick = async (e) => { const b = e.target.closest('[data-st]'); if (!b) return; try { await api('pos', { pos: { status: b.dataset.st, note: $('#note').value.trim() || null } }); statusDraft = null; if (b.dataset.st === 'help') navigator.vibrate?.(200); load(); } catch (er) { toast(friendly(er)); } };
     $('#note').oninput = (e) => (statusDraft = e.target.value);
-    $('#savenote').onclick = async () => { try { chk(await sb.from('positions').upsert({ user_id: S.uid, status: curSt, note: $('#note').value.trim() || null })); statusDraft = null; toast('Note saved.'); load(); } catch (er) { toast(friendly(er)); } };
+    $('#savenote').onclick = async () => { try { await api('pos', { pos: { status: curSt, note: $('#note').value.trim() || null } }); statusDraft = null; toast('Note saved.'); load(); } catch (er) { toast(friendly(er)); } };
     app.querySelectorAll('[data-find]').forEach((b) => (b.onclick = () => go(`#find/${id}/${b.dataset.find}`)));
     app.querySelectorAll('[data-focus]').forEach((b) => (b.onclick = () => { const m = state.members.find((x) => x.id === b.dataset.focus); const p = m && where(m); if (p) { S.map.setView([p.lat, p.lng], 18); $('#mapbox').scrollIntoView({ behavior: 'smooth' }); } }));
     $('#fit').onclick = () => fitAll(true);
@@ -345,10 +316,10 @@ async function crewView(app, id) {
     $('#pick') && ($('#pick').onclick = () => { S.pickMeet = true; $('#mapbox').scrollIntoView({ behavior: 'smooth' }); noteMap(); });
     $('#here') && ($('#here').onclick = () => meetSheet(myLL));
     $('#showmt') && ($('#showmt').onclick = () => { S.map.setView([mt.lat, mt.lng], 18); $('#mapbox').scrollIntoView({ behavior: 'smooth' }); });
-    $('#omw') && ($('#omw').onclick = async () => { try { chk(await sb.from('positions').upsert({ user_id: S.uid, status: 'meet' })); load(); } catch (er) { toast(friendly(er)); } });
-    $('#clr') && ($('#clr').onclick = async () => { try { chk(await sb.from('meetups').delete().eq('crew_id', id)); load(); } catch (er) { toast(friendly(er)); } });
+    $('#omw') && ($('#omw').onclick = async () => { try { await api('pos', { pos: { status: 'meet' } }); load(); } catch (er) { toast(friendly(er)); } });
+    $('#clr') && ($('#clr').onclick = async () => { try { await api('meet', { code: id, meetup: null }); load(); } catch (er) { toast(friendly(er)); } });
     $('#leave').onclick = () => confirmSheet(`Leave ${state.crew.name}?`, 'You’ll stop seeing this crew and they’ll stop seeing you. You can rejoin with the code.', 'Leave', async () => {
-      try { chk(await sb.from('crew_members').delete().eq('crew_id', id).eq('user_id', S.uid)); go('#'); } catch (er) { toast(friendly(er)); }
+      try { await api('leave', { code: id }); go('#'); } catch (er) { toast(friendly(er)); }
     });
   }
 
@@ -407,20 +378,15 @@ async function crewView(app, id) {
     $('#ms').onclick = async () => {
       const label = $('#ml').value.trim(); if (!label) return ($('#me').textContent = 'Name the spot, like “Sound desk” or “Big tree”.');
       try {
-        chk(await sb.from('meetups').upsert({ crew_id: id, set_by: S.uid, lat: ll.lat, lng: ll.lng, label, note: $('#mn').value.trim() || null, meet_at: when == null ? null : new Date(Date.now() + when * 60000).toISOString() }));
+        await api('meet', { code: id, meetup: { lat: ll.lat, lng: ll.lng, label, note: $('#mn').value.trim() || null, meet_at: when == null ? null : new Date(Date.now() + when * 60000).toISOString() } });
         sh.hidden = true; load();
       } catch (e) { $('#me').textContent = friendly(e); }
     };
     setTimeout(() => $('#ml').focus(), 50);
   }
 
-  S.channel = sb.channel(`crew-${id}`)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'positions' }, () => setTimeout(load, 300))
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => setTimeout(load, 300))
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'meetups', filter: `crew_id=eq.${id}` }, () => setTimeout(load, 300))
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'crew_members', filter: `crew_id=eq.${id}` }, () => setTimeout(load, 300))
-    .subscribe();
-  S.timers.push(setInterval(load, 30000), setInterval(() => state && !document.activeElement?.matches('input') && draw(), 20000));
+  // No live push on Netlify, so check for updates every 8 seconds while the page is in front.
+  S.timers.push(setInterval(() => document.visibilityState === 'visible' && load(), 8000), setInterval(() => state && !document.activeElement?.matches('input') && draw(), 20000));
   await load();
 }
 
@@ -459,7 +425,7 @@ async function findView(app, crewId, target) {
     $('#perm') && ($('#perm').onclick = async () => { try { if ((await DeviceOrientationEvent.requestPermission()) === 'granted') listen(); else toast('Compass permission was declined.'); } catch { toast('Compass isn’t available.'); } });
     if (arrived && !findView.buzzed) { findView.buzzed = true; navigator.vibrate?.([100, 60, 100]); } else if (!arrived) findView.buzzed = false;
   }
-  S.timers.push(setInterval(load, 20000));
+  S.timers.push(setInterval(() => document.visibilityState === 'visible' && load(), 8000));
   await load();
 }
 
